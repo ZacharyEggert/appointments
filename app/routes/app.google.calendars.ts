@@ -4,7 +4,7 @@ import {
   GoogleDisconnectedError,
   listGoogleCalendars,
 } from "../google-calendar.server";
-import { withResourcesLock } from "../resources.server";
+import { lockResource, withResourcesLock } from "../resources.server";
 import { listServices } from "../services.server";
 import { invalid } from "../settings.server";
 import { defaultSlotRules } from "../slot-rules";
@@ -45,6 +45,7 @@ export async function action({ request }: ActionFunctionArgs) {
           `${resource.name} is still used by: ${services.map((s) => s.name).join(", ")}. Choose another Resource for each, or delete them, then try again.`,
           409,
         );
+      await lockResource(tx, id);
       await tx.resource.delete({ where: { id, shop } });
       return Response.json({ removed: true });
     });
@@ -72,8 +73,11 @@ export async function action({ request }: ActionFunctionArgs) {
     name: name || calendar.summaryOverride || calendar.summary,
   };
   return withResourcesLock(shop, async (tx) => {
-    if (id && !(await tx.resource.findFirst({ where: { id, shop } })))
-      return notFound();
+    if (id) {
+      if (!(await tx.resource.findFirst({ where: { id, shop } })))
+        return notFound();
+      await lockResource(tx, id);
+    }
     const taken = await tx.resource.findFirst({
       where: { shop, calendarId: calendar.id, NOT: { id } },
     });

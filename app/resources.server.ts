@@ -22,3 +22,14 @@ export function withResourcesLock<T>(
     { timeout: 30_000, maxWait: 30_000 },
   );
 }
+
+/**
+ * Serialises Bookings on a Resource with each other and with changes to its
+ * calendar. Code that also needs the Shop lock must take that one first.
+ */
+export async function lockResource(
+  tx: Prisma.TransactionClient,
+  resourceId: string,
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${resourceId}, 0))`;
+}

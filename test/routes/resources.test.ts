@@ -11,12 +11,16 @@ import {
   action as changeService,
   loader as services,
 } from "../../app/routes/app.services";
-import { loader as bookings } from "../../app/routes/app.bookings";
+import {
+  action as moveBooking,
+  loader as bookings,
+} from "../../app/routes/app.bookings";
 import { loader as slots } from "../../app/routes/proxy.slots";
 import { action as book } from "../../app/routes/proxy.book";
 import { loader as callback } from "../../app/routes/google.callback";
 import { defaultSlotRules } from "../../app/slot-rules";
 import { fakeGoogle } from "../fakes/google";
+import { fakeShopify } from "../fakes/shopify";
 import { server } from "../setup";
 import {
   adminRequest,
@@ -345,4 +349,134 @@ test("every action rejects another Shop's Resource", async () => {
   ).rejects.toMatchObject({ status: 400 });
   expect(await listed()).toEqual([ann]);
   expect(await listed(OTHER)).toEqual([]);
+});
+
+const FREE_BUSY = "https://www.googleapis.com/calendar/v3/freeBusy";
+const EVENT =
+  "https://www.googleapis.com/calendar/v3/calendars/:calendarId/events/:eventId";
+const soon = () => new Promise((resolve) => setTimeout(resolve, 200));
+const reserve = (service: string, slotStart: string, email: string) =>
+  book(
+    routeArgs(
+      new Request(proxyRequest("/proxy/book"), {
+        method: "POST",
+        body: JSON.stringify({ service, slotStart, name: "Jane Doe", email }),
+      }),
+    ),
+  );
+async function openService() {
+  const ann = await add("ann");
+  await saveHours(ann.id);
+  const service = await createService("Lesson", ann.id);
+  await serviceAction({ intent: "publish", id: service.id });
+  return { ann, service };
+}
+/** Runs `during` once, while an operation holding the Resource is in Google. */
+function whileInGoogle(during: () => Promise<void>) {
+  let started = false;
+  server.use(
+    http.post(FREE_BUSY, async () => {
+      if (started) return;
+      started = true;
+      await during();
+    }),
+  );
+}
+/** The Shop's Resource calendars each time a customer was emailed a time. */
+function calendarsWhenConfirmed() {
+  const seen: string[][] = [];
+  server.use(
+    http.patch(EVENT, async () => {
+      seen.push(
+        (await listed()).map((r: { calendarId: string }) => r.calendarId),
+      );
+      return undefined;
+    }),
+  );
+  return seen;
+}
+
+test("a Resource changes calendar only between Bookings, and a Booking waiting behind the change is refused", async () => {
+  const { ann, service } = await openService();
+  const confirmed = calendarsWhenConfirmed();
+  let change: Promise<Response> | undefined;
+  let waiting: Promise<Response> | undefined;
+  whileInGoogle(async () => {
+    change = resourceAction({ id: ann.id, calendarId: "room" });
+    await soon();
+    waiting = reserve(service.handle, "2026-11-09T17:30:00Z", "b@example.com");
+    await soon();
+  });
+  const first = await reserve(
+    service.handle,
+    "2026-11-09T17:00:00Z",
+    "a@example.com",
+  );
+  expect(first.status).toBe(201);
+  expect(confirmed).toEqual([["ann"]]);
+  expect((await change!).status).toBe(200);
+  expect((await waiting!).status).toBe(503);
+  expect((await listed())[0].calendarId).toBe("room");
+  expect(fakeGoogle.events.map((e) => e.calendarId)).toEqual(["ann"]);
+});
+
+test("a Resource is removed only between Bookings, and a Booking waiting behind the removal is refused", async () => {
+  const { ann, service } = await openService();
+  const bob = await add("bob");
+  const confirmed = calendarsWhenConfirmed();
+  let removal: Promise<Response> | undefined;
+  let waiting: Promise<Response> | undefined;
+  // The waiting Booking read its Service while that still used Ann.
+  whileInGoogle(async () => {
+    await serviceAction({
+      intent: "edit",
+      id: service.id,
+      name: "Lesson",
+      resource_id: bob.id,
+    });
+    removal = resourceAction({ intent: "remove", id: ann.id });
+    await soon();
+    fakeShopify.services
+      .get(SHOP)![0]
+      .fields.find((f) => f.key === "resource_id")!.value = ann.id;
+    waiting = reserve(service.handle, "2026-11-09T17:30:00Z", "b@example.com");
+    await soon();
+  });
+  expect(
+    (await reserve(service.handle, "2026-11-09T17:00:00Z", "a@example.com"))
+      .status,
+  ).toBe(201);
+  expect(confirmed).toEqual([["ann", "bob"]]);
+  expect((await removal!).status).toBe(200);
+  expect((await waiting!).status).toBe(503);
+  expect(fakeGoogle.events).toHaveLength(1);
+});
+
+test("a Resource changes calendar only between reschedules, and one waiting behind the change is refused", async () => {
+  const { ann, service } = await openService();
+  await reserve(service.handle, "2026-11-09T17:00:00Z", "a@example.com");
+  const [event] = fakeGoogle.events;
+  const move = (slotStart: string) =>
+    moveBooking(
+      post("/app/bookings", {
+        intent: "reschedule",
+        calendarId: "ann",
+        eventId: event.id!,
+        slotStart,
+      }),
+    );
+  const confirmed = calendarsWhenConfirmed();
+  let change: Promise<Response> | undefined;
+  let waiting: Promise<Response> | undefined;
+  whileInGoogle(async () => {
+    change = resourceAction({ id: ann.id, calendarId: "room" });
+    await soon();
+    waiting = move("2026-11-16T17:30:00Z");
+    await soon();
+  });
+  expect((await move("2026-11-16T17:00:00Z")).status).toBe(200);
+  expect(confirmed).toEqual([["ann"]]);
+  expect((await change!).status).toBe(200);
+  expect((await waiting!).status).toBe(503);
+  expect(event.start).toBe("2026-11-16T17:00:00.000Z");
 });
