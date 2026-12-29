@@ -21,14 +21,23 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const response = await admin.graphql(
     `query ShopSetup {
       shop { name ianaTimezone }
-      metaobjectDefinitionByType(type: "$app:service") { id type }
+      metaobjectDefinitionByType(type: "$app:service") {
+        id type
+        capabilities { onlineStore { data { urlHandle } } }
+      }
       metaobjects(type: "$app:service", first: 1) { nodes { handle } }
     }`,
   );
   const result = (await response.json()) as {
     data?: {
       shop: SetupData["shop"];
-      metaobjectDefinitionByType: SetupData["serviceDefinition"];
+      metaobjectDefinitionByType:
+        | (NonNullable<SetupData["serviceDefinition"]> & {
+            capabilities?: {
+              onlineStore?: { data?: { urlHandle: string } | null } | null;
+            };
+          })
+        | null;
       metaobjects?: { nodes: { handle: string }[] };
     };
     errors?: unknown;
@@ -46,9 +55,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Apps can't create theme templates, so the merchant creates it first by
   // previewing a Service page in the editor; only then can a block be deep-linked.
   const firstService = result.data.metaobjects?.nodes[0]?.handle;
+  const urlHandle =
+    definition?.capabilities?.onlineStore?.data?.urlHandle ?? "services";
   const templateSetupUrl = firstService
     ? `${editor}?` +
-      new URLSearchParams({ previewPath: `/pages/services/${firstService}` })
+      new URLSearchParams({
+        previewPath: `/pages/${urlHandle}/${firstService}`,
+      })
     : null;
   const themeEditorUrl = definition
     ? `${editor}?` +

@@ -290,9 +290,10 @@ async function upgradedServiceDefinition(admin: AdminApiContext) {
   return definition;
 }
 
-export async function ensureServiceDefinition(admin: AdminApiContext) {
-  const found = await upgradedServiceDefinition(admin);
-  if (found) return found;
+async function createServiceDefinition(
+  admin: AdminApiContext,
+  urlHandle: string,
+) {
   const { metaobjectDefinitionCreate } = await graphql<{
     metaobjectDefinitionCreate: {
       metaobjectDefinition: Definition | null;
@@ -331,7 +332,7 @@ export async function ensureServiceDefinition(admin: AdminApiContext) {
           },
           onlineStore: {
             enabled: true,
-            data: { urlHandle: "services", createRedirects: true },
+            data: { urlHandle, createRedirects: true },
           },
         },
         fieldDefinitions: [
@@ -383,19 +384,27 @@ export async function ensureServiceDefinition(admin: AdminApiContext) {
       },
     },
   );
-  if (metaobjectDefinitionCreate.userErrors.some((e) => e.code === "TAKEN")) {
+  return metaobjectDefinitionCreate;
+}
+
+export async function ensureServiceDefinition(admin: AdminApiContext) {
+  const found = await upgradedServiceDefinition(admin);
+  if (found) return found;
+  let created = await createServiceDefinition(admin, "services");
+  // Another app or the merchant may already use /pages/services.
+  if (created.userErrors.some((e) => e.code === "URL_HANDLE_TAKEN"))
+    created = await createServiceDefinition(admin, "appointment-services");
+  const { metaobjectDefinition, userErrors } = created;
+  if (userErrors.some((e) => e.code === "TAKEN")) {
     const existing = await upgradedServiceDefinition(admin);
     if (existing) return existing;
   }
-  if (
-    metaobjectDefinitionCreate.userErrors.length ||
-    !metaobjectDefinitionCreate.metaobjectDefinition
-  ) {
+  if (userErrors.length || !metaobjectDefinition) {
     throw new Response(
-      metaobjectDefinitionCreate.userErrors.map((e) => e.message).join("; ") ||
+      userErrors.map((e) => e.message).join("; ") ||
         "Could not create Service definition",
       { status: 422 },
     );
   }
-  return metaobjectDefinitionCreate.metaobjectDefinition;
+  return metaobjectDefinition;
 }
