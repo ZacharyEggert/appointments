@@ -1,5 +1,15 @@
 import { invalid } from "./settings.server";
 
+export function isIanaTimeZone(value: unknown): value is string {
+  if (typeof value !== "string" || /^[+-]/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function timestamp(value: string | null) {
   if (
     !value ||
