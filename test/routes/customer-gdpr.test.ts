@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { action as redact } from "../../app/routes/webhooks.customers.redact";
 import { action as dataRequest } from "../../app/routes/webhooks.customers.data_request";
 import {
+  adminRequest,
   installShop,
   proxyRequest,
   resourceForShop,
@@ -13,6 +14,9 @@ import { fakeGoogle } from "../fakes/google";
 import { action as bookAction } from "../../app/routes/proxy.book";
 import { serviceForShop } from "../helpers";
 import { action as uninstall } from "../../app/routes/webhooks.app.uninstalled";
+import { action as redactShop } from "../../app/routes/webhooks.shop.redact";
+import { action as changeResource } from "../../app/routes/app.google.calendars";
+import db from "../../app/db.server";
 import { http, HttpResponse } from "msw";
 import { server } from "../setup";
 
@@ -81,6 +85,7 @@ test("redaction finds past Bookings by normalized email hash, scrubs PII, and ke
     customerId: "42",
     customerName: "Jane Doe",
     phone: "555-1234",
+    customerTimeZone: "Europe/Paris",
   });
   const unrelated = [
     booking("other-customer", {
@@ -410,7 +415,11 @@ test("redaction and data requests find a Booking made by a logged-in customer vi
   vi.setSystemTime(new Date("2026-11-09T16:00:00Z"));
   try {
     await installShop();
-    const service = await serviceForShop();
+    const service = await serviceForShop({
+      questions: JSON.stringify([
+        { id: "q1", type: "text", label: "Which guitar?", required: true },
+      ]),
+    });
     const response = await bookAction(
       routeArgs(
         new Request(
@@ -423,12 +432,14 @@ test("redaction and data requests find a Booking made by a logged-in customer vi
               slotStart: "2026-11-09T17:00:00Z",
               name: "Jane Doe",
               email: "jane@example.com",
+              answers: { q1: "Late father's Strat" },
             }),
           },
         ),
       ),
     );
     expect(response.status).toBe(201);
+    expect(fakeGoogle.events[0].description).toContain("Late father's Strat");
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     await dataRequest(
       routeArgs(
@@ -449,7 +460,166 @@ test("redaction and data requests find a Booking made by a logged-in customer vi
       ).status,
     ).toBe(200);
     expect(fakeGoogle.events[0].summary).toBe("Redacted booking");
+    expect(JSON.stringify(fakeGoogle.events[0])).not.toContain("Strat");
   } finally {
     vi.useRealTimers();
   }
+});
+
+const EVENTS =
+  "https://www.googleapis.com/calendar/v3/calendars/:calendarId/events";
+
+/** The Shop's first Resource, after `other` calendars were added to its account. */
+async function shopWithCalendars(...other: string[]) {
+  await installShop();
+  const resource = await resourceForShop();
+  for (const grant of fakeGoogle.tokens.values())
+    grant.calendars.push(
+      ...other.map((id) => ({ ...grant.calendars[0], id, summary: id })),
+    );
+  return resource;
+}
+const changeCalendar = async (fields: Record<string, string>) =>
+  expect(
+    (
+      await changeResource(
+        routeArgs(
+          adminRequest("/app/google/calendars", {
+            method: "POST",
+            body: new URLSearchParams(fields),
+          }),
+        ),
+      )
+    ).status,
+  ).toBe(200);
+const janeRequest = (topic: string) =>
+  webhookRequest(topic, { customer: { email: "jane@example.com" } });
+const failFor = (calendarId: string, status: number) =>
+  server.use(
+    http.get(EVENTS, ({ params }) =>
+      params.calendarId === calendarId
+        ? new HttpResponse(null, { status })
+        : undefined,
+    ),
+  );
+const summaries = () => fakeGoogle.events.map((event) => event.summary);
+
+test("privacy requests also cover calendars a Resource was moved off or removed from", async () => {
+  const { id } = await shopWithCalendars("second", "third");
+  await changeCalendar({ id, calendarId: "second" });
+  await changeCalendar({ id, calendarId: "third" });
+  // Returning to a remembered calendar and leaving it again is fine.
+  await changeCalendar({ id, calendarId: "second" });
+  await changeCalendar({ intent: "remove", id });
+  for (const calendarId of ["merchant@example.com", "second", "third"])
+    fakeGoogle.events.push({ ...booking(calendarId), calendarId });
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  await dataRequest(routeArgs(janeRequest("customers/data_request")));
+  expect(
+    JSON.parse(String(log.mock.calls[0][0]))
+      .bookings.map((b: { calendarId: string }) => b.calendarId)
+      .sort(),
+  ).toEqual(["merchant@example.com", "second", "third"]);
+  expect(
+    (await redact(routeArgs(janeRequest("customers/redact")))).status,
+  ).toBe(200);
+  expect(summaries()).toEqual(Array(3).fill("Redacted booking"));
+});
+
+test.each(["merchant@example.com", "second"])(
+  "one unreachable calendar (%s) doesn't stop redaction on the other, and Shopify retries",
+  async (unreachable) => {
+    const { id } = await shopWithCalendars("second");
+    await changeCalendar({ id, calendarId: "second" });
+    for (const calendarId of ["merchant@example.com", "second"])
+      fakeGoogle.events.push({ ...booking(calendarId), calendarId });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    failFor(unreachable, 503);
+    const request = janeRequest("customers/redact");
+    expect((await redact(routeArgs(request.clone()))).status).toBe(500);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "google-unavailable" }),
+    );
+    expect(
+      fakeGoogle.events.map((e) => [e.id, e.summary === "Redacted booking"]),
+    ).toEqual(
+      ["merchant@example.com", "second"].map((c) => [c, c !== unreachable]),
+    );
+    server.resetHandlers();
+    expect((await redact(routeArgs(request.clone()))).status).toBe(200);
+    expect(summaries()).toEqual(Array(2).fill("Redacted booking"));
+  },
+);
+
+test.each([404, 410])(
+  "a remembered calendar that is gone for good (%i) is skipped and logged without customer details",
+  async (status) => {
+    const { id } = await shopWithCalendars("second");
+    await changeCalendar({ id, calendarId: "second" });
+    fakeGoogle.events.push({ ...booking("current"), calendarId: "second" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    failFor("merchant@example.com", status);
+    expect(
+      (await redact(routeArgs(janeRequest("customers/redact")))).status,
+    ).toBe(200);
+    expect(summaries()).toEqual(["Redacted booking"]);
+    expect(warn.mock.calls).toEqual([
+      [{ event: "customer-gdpr-calendar-gone", shop: SHOP }],
+    ]);
+  },
+);
+
+test("a missing calendar that a Resource still uses is a failure, not skipped", async () => {
+  await shopWithCalendars();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  failFor("merchant@example.com", 404);
+  expect(
+    (await redact(routeArgs(janeRequest("customers/redact")))).status,
+  ).toBe(500);
+});
+
+test("Bookings found by email are redacted even if the customer id lookup fails", async () => {
+  await shopWithCalendars();
+  fakeGoogle.events.push(booking("email"));
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  server.use(
+    http.get(EVENTS, ({ request }) =>
+      new URL(request.url).searchParams
+        .get("privateExtendedProperty")
+        ?.startsWith("customerId=")
+        ? new HttpResponse(null, { status: 503 })
+        : undefined,
+    ),
+  );
+  expect(
+    (
+      await redact(
+        routeArgs(
+          webhookRequest("customers/redact", {
+            customer: { email: "jane@example.com", id: 42 },
+          }),
+        ),
+      )
+    ).status,
+  ).toBe(500);
+  expect(summaries()).toEqual(["Redacted booking"]);
+});
+
+test.each([
+  { topic: "app/uninstalled", action: uninstall },
+  { topic: "shop/redact", action: redactShop },
+])("$topic forgets the Shop's previous calendars only", async (webhook) => {
+  const { id } = await shopWithCalendars("second");
+  await changeCalendar({ id, calendarId: "second" });
+  const other = { shop: "other.myshopify.com", calendarId: "theirs" };
+  // Not observable through a route: what is stored.
+  await db.previousCalendar.create({ data: other });
+  expect(await db.previousCalendar.count()).toBe(2);
+  if (webhook.topic === "shop/redact") await db.session.deleteMany();
+  await webhook.action(routeArgs(webhookRequest(webhook.topic)));
+  expect(await db.previousCalendar.findMany()).toEqual([other]);
 });

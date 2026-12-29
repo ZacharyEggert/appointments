@@ -73,6 +73,11 @@
   gap: var(--appt-gap);
 }
 
+/* Each question is its own row in the details grid. */
+.appt-widget__questions {
+  display: contents;
+}
+
 .appt-widget__wide {
   grid-column: 1 / -1;
 }
@@ -103,6 +108,29 @@
 .appt-widget input,
 .appt-widget textarea {
   width: 100%;
+}
+
+.appt-widget__checkbox {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  align-items: center;
+  gap: calc(var(--appt-gap) / 2);
+}
+
+.appt-widget__checkbox label {
+  margin: 0;
+  padding-block: 0.75rem;
+}
+
+.appt-widget .appt-widget__checkbox input {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--appt-accent, auto);
 }
 
 /* Details read as a continuation of the picked time, not a boxed form. */

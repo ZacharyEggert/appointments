@@ -1,10 +1,14 @@
 import type { ActionFunctionArgs } from "react-router";
 import { randomUUID } from "node:crypto";
 import { authenticate } from "../shopify.server";
-import { graphql, storefrontService } from "../services.server";
+import { graphql } from "../admin-graphql.server";
+import { DEFAULT_PROXY_PATH } from "../manage-link.server";
+import { storefrontService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
 import { book, type SubjectProduct } from "../booking.server";
-import { timestamp } from "../timestamp.server";
+import { answerQuestions } from "../questions";
+import { isIanaTimeZone, timestamp } from "../timestamp.server";
+import { isEmail } from "../customer-email.server";
 import { bookingRetryAfter } from "../booking-abuse.server";
 
 function text(
@@ -52,8 +56,7 @@ export async function action({ request }: ActionFunctionArgs) {
     phone: text(input, "phone", 100, true),
     notes: text(input, "notes", 4000, true),
   };
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email))
-    invalid("Invalid email");
+  if (!isEmail(customer.email)) invalid("Invalid email");
   const retryAfter = await bookingRetryAfter(
     session.shop,
     request.headers.get("X-Forwarded-For"),
@@ -94,9 +97,10 @@ export async function action({ request }: ActionFunctionArgs) {
     handle,
     await shopSlotRules(session.shop),
   );
+  const answers = answerQuestions(service.questions, input.answers);
+  if (!answers) invalid("Invalid answers");
   const proxyPath =
-    new URL(request.url).searchParams.get("path_prefix") ??
-    "/apps/appointments";
+    new URL(request.url).searchParams.get("path_prefix") ?? DEFAULT_PROXY_PATH;
   // Signed by the app proxy; empty for guests.
   const customerId =
     new URL(request.url).searchParams.get("logged_in_customer_id") || undefined;
@@ -104,7 +108,12 @@ export async function action({ request }: ActionFunctionArgs) {
   const result = await book(session.shop, service, slotStart, customer, {
     proxyPath,
     customerId,
+    // Display only, so a bad value is ignored rather than refused.
+    customerTimeZone: isIanaTimeZone(input.timezone)
+      ? input.timezone
+      : undefined,
     subject,
+    answers,
   });
   return Response.json(result, {
     status:

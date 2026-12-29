@@ -51,10 +51,12 @@ test("a valid Manage link shows the current Booking details and a Cancel form", 
   );
   expect(response.headers.get("Content-Type")).toContain("application/liquid");
   expect(response.headers.get("Cache-Control")).toBe("no-store");
-  const page = await response.text();
+  // Intl may use narrow no-break spaces.
+  const page = (await response.text()).replace(/\s/g, " ");
   expect(page).toContain("Lesson – Jane Doe");
-  expect(page).toContain("2026-11-09T17:00:00.000Z");
-  expect(page).toContain("2026-11-09T17:30:00.000Z");
+  expect(page).toContain("Starts: Monday, November 9, 2026 at 9:00 AM PST");
+  expect(page).toContain("Ends: Monday, November 9, 2026 at 9:30 AM PST");
+  expect(page).not.toContain("2026-11-09T17:00");
   expect(page).toContain('method="post"');
   expect(page).toContain("Cancel Booking");
   expect(page).toContain("/apps/appointments/manage");
@@ -119,7 +121,7 @@ test("Cancel notifies attendees through Google and makes the Slot available for 
   expect(response.status).toBe(200);
   const page = await response.text();
   expect(page).toContain("Booking cancelled");
-  expect(page).toContain("book again");
+  expect(page).toContain("make a new Booking");
   expect(fakeGoogle.writes.filter((w) => w.method === "DELETE")).toEqual([
     expect.objectContaining({ sendUpdates: "all" }),
   ]);

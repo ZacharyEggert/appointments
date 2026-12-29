@@ -26,7 +26,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       if (error instanceof GoogleDisconnectedError)
         google.status = "disconnected";
       // A temporary Google failure must not prevent access to app settings.
-      else if (!(error instanceof Response) && !(error instanceof TypeError))
+      else if (
+        !(error instanceof Response) &&
+        !(error instanceof TypeError) &&
+        !(error instanceof Error && error.name === "TimeoutError")
+      )
         throw error;
     }
   }

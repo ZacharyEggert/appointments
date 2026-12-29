@@ -68,6 +68,7 @@
         <input id="appt-phone-{{ block.id }}" name="phone" type="tel" autocomplete="tel" maxlength="100"{% if s.phone == 'required' %} required{% endif %}>
       </div>
       {%- endunless %}
+      <div data-appt-questions class="appt-widget__questions"></div>
       {%- if s.show_notes %}
       <div class="appt-widget__wide">
         <label for="appt-notes-{{ block.id }}">{{ s.notes_label | default: 'Notes' | escape }} (optional)</label>

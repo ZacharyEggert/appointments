@@ -9,6 +9,13 @@ export class GoogleDisconnectedError extends Error {
   }
 }
 
+/** Google says the calendar is gone, or this account can no longer reach it. */
+export class CalendarGoneError extends Error {
+  constructor() {
+    super("Google calendar is gone");
+  }
+}
+
 async function disconnected(shop: string, refreshToken: string) {
   // A response from an old connection must not disconnect a new consent grant.
   await prisma.googleConnection.updateMany({
@@ -29,6 +36,7 @@ export interface GoogleEvent {
   start: { dateTime?: string; date?: string };
   end: { dateTime?: string; date?: string };
   summary?: string;
+  hangoutLink?: string;
 }
 
 export const APP_MARKER = "appointments";
@@ -48,7 +56,15 @@ export async function getGoogleEvent(
   eventId: string,
 ): Promise<GoogleEvent | null> {
   const response = await googleFetch(shop, eventsUrl(calendarId, eventId));
-  if (response.status === 404 || response.status === 410) return null;
+  if (response.status === 410) return null;
+  if (response.status === 404) {
+    // Google also answers 404 when this account can't reach the calendar.
+    const calendar = await googleFetch(
+      shop,
+      `${eventsUrl(calendarId)}?maxResults=1`,
+    );
+    if (calendar.ok) return null;
+  }
   if (!response.ok) throw new Error("Google event lookup failed");
   const event = (await response.json()) as GoogleEvent;
   return event.status === "cancelled" ? null : event;
@@ -97,6 +113,8 @@ export async function googleEventsByProperty(
       ...(pageToken ? { pageToken } : {}),
     }).toString();
     const response = await googleFetch(shop, url);
+    if (response.status === 404 || response.status === 410)
+      throw new CalendarGoneError();
     if (!response.ok) throw new Error("Google event lookup failed");
     const result = (await response.json()) as {
       items?: GoogleEvent[];
@@ -145,6 +163,7 @@ export async function upcomingAppEvents(
   shop: string,
   calendarId: string,
   from: Date,
+  to?: Date,
 ) {
   const events: GoogleEvent[] = [];
   let pageToken: string | undefined;
@@ -152,6 +171,7 @@ export async function upcomingAppEvents(
     const url = new URL(eventsUrl(calendarId));
     url.search = new URLSearchParams([
       ["timeMin", from.toISOString()],
+      ...(to ? [["timeMax", to.toISOString()]] : []),
       ["singleEvents", "true"],
       ["orderBy", "startTime"],
       ["showDeleted", "false"],
@@ -192,21 +212,17 @@ export async function googleBusy(
   from: Date,
   to: Date,
 ): Promise<Interval[]> {
-  const response = await googleFetch(
-    shop,
-    "https://www.googleapis.com/calendar/v3/freeBusy",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        timeMin: from.toISOString(),
-        timeMax: to.toISOString(),
-        items: [{ id: calendarId }],
-      }),
+  const response = await googleFetch(shop, FREE_BUSY_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
     },
-  );
+    body: JSON.stringify({
+      timeMin: from.toISOString(),
+      timeMax: to.toISOString(),
+      items: [{ id: calendarId }],
+    }),
+  });
   if (!response.ok) throw new Response("Booking unavailable", { status: 503 });
   const result = (await response.json()) as {
     calendars?: Record<string, { busy?: Interval[]; errors?: unknown[] }>;
@@ -387,6 +403,7 @@ async function accessTokenFor(shop: string, refresh = false) {
       refresh_token: decryptToken(connection.refreshToken),
       grant_type: "refresh_token",
     }),
+    signal: AbortSignal.timeout(READ_TIMEOUT),
   });
   if (!response.ok) {
     await logGoogleError("token refresh", shop, response);
@@ -431,16 +448,25 @@ async function logGoogleError(what: string, shop: string, response: Response) {
   });
 }
 
+const READ_TIMEOUT = 10_000;
+const FREE_BUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy";
+
 async function googleFetch(
   shop: string,
   url: string | URL,
   init: RequestInit = {},
 ) {
   let credentials = await accessTokenFor(shop);
+  // Event writes get no timeout: whether a timed-out write happened is unknown.
+  const isRead = !init.method || url === FREE_BUSY_URL;
   const send = () => {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${credentials.token}`);
-    return fetch(url, { ...init, headers });
+    return fetch(url, {
+      ...init,
+      headers,
+      ...(isRead && { signal: AbortSignal.timeout(READ_TIMEOUT) }),
+    });
   };
   let response = await send();
   if (response.status === 401) {

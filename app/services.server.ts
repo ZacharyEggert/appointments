@@ -1,5 +1,7 @@
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
+import { graphql } from "./admin-graphql.server";
 import { slotRuleFields, type SlotRules } from "./slot-rules";
+import { parseQuestions } from "./questions";
 
 interface Metaobject {
   id: string;
@@ -29,39 +31,75 @@ export function readService(object: Metaobject, defaults: SlotRules) {
     meetEnabled: fields.meet_enabled !== "false",
     priceNote: fields.price_note ?? "",
     slotRules,
+    questions: parseQuestions(fields.questions ?? "[]") ?? [],
     fields,
   };
 }
 export type Service = ReturnType<typeof readService>;
+
+/** `service` is null if missing, unpublished or not one of ours. */
+async function publishedService(
+  admin: AdminApiContext,
+  operation: string,
+  lookup: string,
+  variables: Record<string, unknown>,
+  defaults: SlotRules,
+) {
+  const {
+    shop,
+    metaobjectDefinitionByType: definition,
+    service,
+  } = await graphql<{
+    shop: { ianaTimezone: string };
+    metaobjectDefinitionByType: Definition | null;
+    service: Metaobject | null;
+  }>(
+    admin,
+    `query ${operation} {
+    shop { ianaTimezone }
+    metaobjectDefinitionByType(type: "$app:service") { id type }
+    service: ${lookup} { ${serviceSelection} }
+  }`,
+    variables,
+  );
+  const published =
+    service?.type === definition?.type &&
+    service?.capabilities.publishable.status === "ACTIVE";
+  return {
+    service: published && service ? readService(service, defaults) : null,
+    shopTimeZone: shop.ianaTimezone,
+  };
+}
 
 export async function storefrontService(
   admin: AdminApiContext,
   handle: string,
   defaults: SlotRules,
 ) {
-  const result = await graphql<{
-    shop: { ianaTimezone: string };
-    metaobjectDefinitionByType: Definition | null;
-    service: Metaobject | null;
-  }>(
+  const { service, shopTimeZone } = await publishedService(
     admin,
-    `query SlotService($handle: MetaobjectHandleInput!) {
-    shop { ianaTimezone }
-    metaobjectDefinitionByType(type: "$app:service") { id type }
-    service: metaobjectByHandle(handle: $handle) { ${serviceSelection} }
-  }`,
+    "SlotService($handle: MetaobjectHandleInput!)",
+    "metaobjectByHandle(handle: $handle)",
     { handle: { type: "$app:service", handle } },
+    defaults,
   );
-  if (
-    !result.service ||
-    result.service.type !== result.metaobjectDefinitionByType?.type ||
-    result.service.capabilities.publishable.status !== "ACTIVE"
-  )
-    throw new Response("Service not found", { status: 404 });
-  return {
-    service: readService(result.service, defaults),
-    shopTimeZone: result.shop.ianaTimezone,
-  };
+  if (!service) throw new Response("Service not found", { status: 404 });
+  return { service, shopTimeZone };
+}
+
+// `service` is null once the Booking's Service is deleted or unpublished.
+export function bookedService(
+  admin: AdminApiContext,
+  id: string,
+  defaults: SlotRules,
+) {
+  return publishedService(
+    admin,
+    "BookedService($id: ID!)",
+    "metaobject(id: $id)",
+    { id },
+    defaults,
+  );
 }
 
 export async function listServices(
@@ -95,7 +133,7 @@ export async function listServices(
 
 export async function createService(
   admin: AdminApiContext,
-  values: Record<string, string | number | boolean>,
+  values: Record<string, unknown>,
 ) {
   const { metaobjectCreate } = await graphql<{
     metaobjectCreate: {
@@ -137,7 +175,7 @@ export async function updateService(
   admin: AdminApiContext,
   id: string,
   metaobject: {
-    values?: Record<string, string | number | boolean>;
+    values?: Record<string, unknown>;
     capabilities?: { publishable: { status: "ACTIVE" | "DRAFT" } };
   },
 ) {
@@ -188,33 +226,73 @@ interface Definition {
   type: string;
 }
 
-export async function graphql<T>(
-  admin: AdminApiContext,
-  query: string,
-  variables = {},
-) {
-  const response = await admin.graphql(query, { variables });
-  const result = (await response.json()) as { data?: T; errors?: unknown };
-  if (!result.data || result.errors)
-    throw new Response("Could not load Services from Shopify", { status: 502 });
-  return result.data;
+const questionsField = { key: "questions", name: "Questions", type: "json" };
+
+async function serviceDefinition(admin: AdminApiContext) {
+  const { metaobjectDefinitionByType } = await graphql<{
+    metaobjectDefinitionByType:
+      (Definition & { fieldDefinitions: { key: string }[] }) | null;
+  }>(
+    admin,
+    `
+      query ServiceDefinition {
+        metaobjectDefinitionByType(type: "$app:service") {
+          id
+          type
+          fieldDefinitions {
+            key
+          }
+        }
+      }
+    `,
+  );
+  return metaobjectDefinitionByType;
+}
+
+/** Adds the questions field to definitions created before it existed. */
+async function upgradedServiceDefinition(admin: AdminApiContext) {
+  const hasQuestions = (
+    definition: Awaited<ReturnType<typeof serviceDefinition>>,
+  ) =>
+    definition?.fieldDefinitions.some(({ key }) => key === questionsField.key);
+  const definition = await serviceDefinition(admin);
+  if (!definition || hasQuestions(definition)) return definition;
+  const {
+    metaobjectDefinitionUpdate: { userErrors },
+  } = await graphql<{
+    metaobjectDefinitionUpdate: { userErrors: UserError[] };
+  }>(
+    admin,
+    `
+      mutation UpdateServiceDefinition(
+        $id: ID!
+        $definition: MetaobjectDefinitionUpdateInput!
+      ) {
+        metaobjectDefinitionUpdate(id: $id, definition: $definition) {
+          userErrors {
+            field
+            message
+            code
+          }
+        }
+      }
+    `,
+    {
+      id: definition.id,
+      definition: { fieldDefinitions: [{ create: questionsField }] },
+    },
+  );
+  // A concurrent request may have added it first.
+  if (userErrors.length && !hasQuestions(await serviceDefinition(admin)))
+    throw new Response(userErrors.map((e) => e.message).join("; "), {
+      status: 422,
+    });
+  return definition;
 }
 
 export async function ensureServiceDefinition(admin: AdminApiContext) {
-  const lookup = () =>
-    graphql<{ metaobjectDefinitionByType: Definition | null }>(
-      admin,
-      `
-        query ServiceDefinition {
-          metaobjectDefinitionByType(type: "$app:service") {
-            id
-            type
-          }
-        }
-      `,
-    );
-  const { metaobjectDefinitionByType } = await lookup();
-  if (metaobjectDefinitionByType) return metaobjectDefinitionByType;
+  const found = await upgradedServiceDefinition(admin);
+  if (found) return found;
   const { metaobjectDefinitionCreate } = await graphql<{
     metaobjectDefinitionCreate: {
       metaobjectDefinition: Definition | null;
@@ -300,12 +378,13 @@ export async function ensureServiceDefinition(admin: AdminApiContext) {
             type: "single_line_text_field",
             required: true,
           },
+          questionsField,
         ],
       },
     },
   );
   if (metaobjectDefinitionCreate.userErrors.some((e) => e.code === "TAKEN")) {
-    const existing = (await lookup()).metaobjectDefinitionByType;
+    const existing = await upgradedServiceDefinition(admin);
     if (existing) return existing;
   }
   if (

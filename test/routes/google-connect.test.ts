@@ -95,7 +95,7 @@ test("revocation during Resource selection returns reconnect state and preserves
   expect(await response.json()).toEqual({ disconnected: true });
   expect(
     await (await setup(routeArgs(adminRequest("/app")))).json(),
-  ).toMatchObject({ resource });
+  ).toMatchObject({ resources: [resource] });
 });
 
 test("partial Google consent does not connect a Shop", async () => {
@@ -173,7 +173,7 @@ test("a Shop cannot access another Shop's Google connection or Resource", async 
     calendars(routeArgs(adminRequest("/app/google/calendars", {}, otherShop))),
   ).rejects.toMatchObject({ status: 409 });
   const result = await setup(routeArgs(adminRequest("/app", {}, otherShop)));
-  expect(await result.json()).toMatchObject({ google: null, resource: null });
+  expect(await result.json()).toMatchObject({ google: null, resources: [] });
 });
 
 test("a calendar outside the connected account cannot be selected as a Resource", async () => {
@@ -191,42 +191,7 @@ test("a calendar outside the connected account cannot be selected as a Resource"
     ),
   ).rejects.toMatchObject({ status: 400 });
   const result = await setup(routeArgs(adminRequest("/app")));
-  expect(await result.json()).toMatchObject({ resource: null });
-});
-
-test("simultaneous calendar selections keep a single v1 Resource", async () => {
-  const state = await consentState();
-  fakeGoogle.grant("selection", {
-    calendars: [
-      {
-        id: "bench-a",
-        summary: "Bench A",
-        timeZone: "UTC",
-        accessRole: "owner",
-      },
-      {
-        id: "bench-b",
-        summary: "Bench B",
-        timeZone: "UTC",
-        accessRole: "writer",
-      },
-    ],
-  });
-  await callback(callbackRequest(state, "selection"));
-  const results = await Promise.all(
-    ["bench-a", "bench-b"].map(async (calendarId) => {
-      const response = await selectCalendar(
-        routeArgs(
-          adminRequest("/app/google/calendars", {
-            method: "POST",
-            body: new URLSearchParams({ calendarId }),
-          }),
-        ),
-      );
-      return response.json();
-    }),
-  );
-  expect(results[0].resource.id).toBe(results[1].resource.id);
+  expect(await result.json()).toMatchObject({ resources: [] });
 });
 
 test("a connected Shop lists all its writable calendars using the route harness", async () => {
@@ -295,7 +260,7 @@ test("selecting a Google calendar saves the Shop's Resource and its calendar tim
     timeZone: "America/Los_Angeles",
   });
   const result = await setup(routeArgs(adminRequest("/app")));
-  expect(await result.json()).toMatchObject({ resource });
+  expect(await result.json()).toMatchObject({ resources: [resource] });
 });
 
 test("reconnect replaces the persisted refresh token without losing the Resource", async () => {
@@ -336,6 +301,6 @@ test("reconnect replaces the persisted refresh token without losing the Resource
   const result = await setup(routeArgs(adminRequest("/app")));
   expect(await result.json()).toMatchObject({
     google: { status: "connected" },
-    resource,
+    resources: [resource],
   });
 });

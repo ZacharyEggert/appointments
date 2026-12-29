@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 export const LEGAL_ENTITY = "Ex Nihilo LLC";
 export const CONTACT_EMAIL = "contact@ex-nihilo.llc";
-export const LAST_UPDATED = "November 5, 2026";
+export const LAST_UPDATED = "December 29, 2026";
 
 export function LegalPage({ title, children }: { title: string; children: ReactNode }) {
   return (

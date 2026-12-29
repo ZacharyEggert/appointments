@@ -1,73 +1,158 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import {
-  deleteGoogleEvent,
+  cancelBooking,
+  reschedule,
+  rescheduleSlotsOn,
+} from "../booking.server";
+import {
   getGoogleEvent,
   isOwnEvent,
+  type GoogleEvent,
 } from "../google-calendar.server";
-import { verifyManageToken } from "../manage-link.server";
+import { escapeHtml } from "../html.server";
+import { DEFAULT_PROXY_PATH, verifyManageToken } from "../manage-link.server";
+import { bookedService } from "../services.server";
+import { invalid, shopSlotRules } from "../settings.server";
+import {
+  displayTime,
+  isLocalDate,
+  localDate,
+  timestamp,
+} from "../timestamp.server";
 
-function escape(value: string) {
-  // Liquid is evaluated by Shopify after this HTML leaves the app.
-  return value.replace(
-    /[&<>"'{}]/g,
-    (character) => `&#${character.charCodeAt(0)};`,
-  );
+const noStore = { headers: { "Cache-Control": "no-store" } };
+
+function unavailable(): never {
+  throw new Response("Booking unavailable. Please try again later.", {
+    status: 503,
+  });
+}
+
+function readableTime(time: GoogleEvent["start"], timeZone: string) {
+  if (!time.dateTime) return time.date ?? "";
+  return displayTime(new Date(time.dateTime), timeZone);
 }
 
 const cancelledPage =
-  "<h1>Booking cancelled</h1><p>To reschedule, return to the Service and book again.</p>";
+  "<h1>Booking cancelled</h1><p>To make a new Booking, return to the Service.</p>";
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  return manage(request, false);
+  return manage(request);
 }
 
 export async function action({ request }: ActionFunctionArgs) {
   if (request.method !== "POST")
     throw new Response("Method not allowed", { status: 405 });
-  return manage(request, true);
+  return manage(
+    request,
+    // In the signed URL, so an unreadable body can never mean "cancel".
+    new URL(request.url).searchParams.get("intent") === "reschedule"
+      ? "reschedule"
+      : "cancel",
+  );
 }
 
-async function manage(request: Request, cancel: boolean) {
-  const { session, liquid } = await authenticate.public.appProxy(request);
-  if (!session) throw new Response("Booking unavailable", { status: 503 });
+async function manage(request: Request, operation?: "cancel" | "reschedule") {
+  const { admin, session, liquid } =
+    await authenticate.public.appProxy(request);
+  if (!admin || !session)
+    throw new Response("Booking unavailable", { status: 503 });
+  const { shop } = session;
   const query = new URL(request.url).searchParams;
   const token = query.get("token");
   if (query.getAll("token").length !== 1)
     throw new Response("Invalid Manage link", { status: 403 });
-  const { calendarId, eventId } = verifyManageToken(token, session.shop);
-  const event = await getGoogleEvent(session.shop, calendarId, eventId).catch(
-    () => {
-      throw new Response("Booking unavailable. Please try again later.", {
-        status: 503,
-      });
-    },
-  );
-  if (!event)
-    return liquid(cancelledPage, { headers: { "Cache-Control": "no-store" } });
-  if (!isOwnEvent(event, session.shop))
-    throw new Response("Invalid Manage link", { status: 403 });
-  if (cancel) {
-    await deleteGoogleEvent(session.shop, calendarId, eventId, "all").catch(
-      () => {
-        throw new Response("Booking unavailable. Please try again later.", {
-          status: 503,
-        });
-      },
-    );
-    return liquid(cancelledPage, {
-      headers: { "Cache-Control": "no-store" },
-    });
+  const { calendarId, eventId } = verifyManageToken(token, shop);
+  if (operation === "cancel") {
+    if (!(await cancelBooking(shop, calendarId, eventId).catch(unavailable)))
+      throw new Response("Invalid Manage link", { status: 403 });
+    return liquid(cancelledPage, noStore);
   }
-  const prefix = query.get("path_prefix") ?? "/apps/appointments";
+  let event = await getGoogleEvent(shop, calendarId, eventId).catch(
+    unavailable,
+  );
+  if (!event) return liquid(cancelledPage, noStore);
+  if (!isOwnEvent(event, shop))
+    throw new Response("Invalid Manage link", { status: 403 });
+
+  const properties = event.extendedProperties?.private;
+  const { service, shopTimeZone } = await bookedService(
+    admin,
+    properties?.serviceId ?? "",
+    await shopSlotRules(shop),
+  );
+  // Only remote Bookings store the customer's timezone.
+  const timeZone = properties?.customerTimeZone ?? shopTimeZone;
+  let date = query.get("date");
+  let message = "";
+  if (operation === "reschedule") {
+    const form = await request.formData().catch(() => invalid("Choose a time"));
+    const slotStart = timestamp(String(form.get("slotStart") ?? ""));
+    const result = service
+      ? await reschedule(shop, service, calendarId, eventId, slotStart)
+      : ({ status: "unavailable" } as const);
+    if (result.status === "cancelled") return liquid(cancelledPage, noStore);
+    if (result.status === "unavailable") unavailable();
+    if (result.status === "confirmed") {
+      message =
+        "Your Booking was moved. Google Calendar will email the update.";
+      event = result.event;
+    } else {
+      message =
+        "That time was just taken. Your Booking has not changed. Choose another time.";
+      date = localDate(slotStart.getTime(), timeZone);
+    }
+  }
+  if (date && !isLocalDate(date)) invalid("Choose a valid date");
+
+  const prefix = query.get("path_prefix") ?? DEFAULT_PROXY_PATH;
+  const manageUrl = `${escapeHtml(prefix)}/manage`;
+  let rescheduleForms = "";
+  if (service && event.start.dateTime) {
+    let times = "";
+    if (date) {
+      const slots = await rescheduleSlotsOn(
+        shop,
+        service,
+        calendarId,
+        event,
+        date,
+        timeZone,
+      ).catch(unavailable);
+      times = slots.length
+        ? `<form method="post" action="${manageUrl}?token=${escapeHtml(token!)}&#38;intent=reschedule">
+      <fieldset>
+        <legend>Available times</legend>
+        ${slots
+          .map(
+            (slot) =>
+              `<label><input type="radio" name="slotStart" value="${slot.start}" required> ${escapeHtml(readableTime({ dateTime: slot.start }, timeZone))}</label><br>`,
+          )
+          .join("\n        ")}
+      </fieldset>
+      <button type="submit">Move Booking</button>
+    </form>`
+        : "<p>No available times on this date. Try another date.</p>";
+    }
+    rescheduleForms = `<h2>Reschedule</h2>
+    <form method="get" action="${manageUrl}">
+      <input type="hidden" name="token" value="${escapeHtml(token!)}">
+      <label>Date <input type="date" name="date" value="${date ?? ""}" min="${localDate(Date.now(), timeZone)}" required></label>
+      <button type="submit">Show times</button>
+    </form>
+    ${times}`;
+  }
   return liquid(
     `<h1>Manage Booking</h1>
-    <h2>${escape(event.summary ?? "Booking")}</h2>
-    <p>Starts: ${escape(event.start.dateTime ?? event.start.date ?? "")}</p>
-    <p>Ends: ${escape(event.end.dateTime ?? event.end.date ?? "")}</p>
-    <form method="post" action="${escape(prefix)}/manage?token=${escape(token!)}">
+    ${message && `<p role="status">${message}</p>`}
+    <h2>${escapeHtml(event.summary ?? "Booking")}</h2>
+    <p>Starts: ${escapeHtml(readableTime(event.start, timeZone))}</p>
+    <p>Ends: ${escapeHtml(readableTime(event.end, timeZone))}</p>
+    ${rescheduleForms}
+    <form method="post" action="${manageUrl}?token=${escapeHtml(token!)}">
       <button type="submit">Cancel Booking</button>
     </form>`,
-    { headers: { "Cache-Control": "no-store" } },
+    noStore,
   );
 }

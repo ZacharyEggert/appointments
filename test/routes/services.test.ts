@@ -44,6 +44,7 @@ test("Services setup creates a storefront-readable app definition once and finds
     "meet_enabled",
     "price_note",
     "resource_id",
+    "questions",
   ]);
   await installShop();
   await loader(routeArgs(adminRequest("/app/services")));
@@ -369,4 +370,208 @@ test("Shopify mutation userErrors are returned to the merchant without reporting
     userErrors: [{ message: "Invalid Service name" }],
   });
   expect((await services()).services).toEqual([]);
+});
+
+const question = (id: string, label: string, required = false) => ({
+  id,
+  type: "text",
+  label,
+  required,
+});
+
+/** A definition created before questions existed. */
+async function oldDefinition() {
+  await services();
+  const definition = fakeShopify.definitions.get(SHOP)!;
+  definition.fieldDefinitions = definition.fieldDefinitions.filter(
+    (field) => field.key !== "questions",
+  );
+  return definition;
+}
+
+test("a merchant adds, edits, reorders and removes a Service's questions", async () => {
+  const resource = await resourceForShop();
+  const save = async (intent: string, questions: unknown[], id = "") => {
+    const response = await change(intent, {
+      id,
+      name: "Lesson",
+      resource_id: resource.id,
+      questions: JSON.stringify(questions),
+    });
+    expect(response.status).toBe(200);
+    return (await services()).services[0];
+  };
+  const guitar = question("q1", "Which guitar?", true);
+  const level = question("q2", "Your level");
+  const { id, questions } = await save("create", [
+    { ...guitar, label: "  Which\nguitar? " },
+    level,
+  ]);
+  expect(questions).toEqual([guitar, level]);
+  const edited = { ...guitar, label: "Which amp?", required: false };
+  expect((await save("edit", [level, edited], id)).questions).toEqual([
+    level,
+    edited,
+  ]);
+  expect((await save("edit", [edited], id)).questions).toEqual([edited]);
+  expect((await save("edit", [], id)).questions).toEqual([]);
+});
+
+test("a merchant saves choice and checkbox questions", async () => {
+  const resource = await resourceForShop();
+  const choice = { ...question("q1", "Which amp?", true), type: "choice" };
+  const agree = { ...question("q2", "I agree", true), type: "checkbox" };
+  const most = Array.from({ length: 20 }, (_, i) => `Option ${i}`);
+  await change("create", {
+    name: "Lesson",
+    resource_id: resource.id,
+    questions: JSON.stringify([
+      { ...choice, options: [" Tube ", "Solid\nstate"] },
+      agree,
+      { ...choice, id: "q3", options: most },
+    ]),
+  });
+  expect((await services()).services[0].questions).toEqual([
+    { ...choice, options: ["Tube", "Solid state"] },
+    agree,
+    { ...choice, id: "q3", options: most },
+  ]);
+});
+
+const choices = (options?: unknown) => [
+  { ...question("q1", "Q"), type: "choice", options },
+];
+
+test("an edit that doesn't mention questions keeps them", async () => {
+  const resource = await resourceForShop();
+  const fields = { name: "Lesson", resource_id: resource.id };
+  const questions = [question("q1", "Which guitar?")];
+  await change("create", { ...fields, questions: JSON.stringify(questions) });
+  const { id } = (await services()).services[0];
+  await change("edit", { ...fields, id });
+  expect((await services()).services[0].questions).toEqual(questions);
+});
+
+test.each([
+  ["not JSON", "{"],
+  ["not a list", "{}"],
+  [
+    "a sixth question",
+    Array.from({ length: 6 }, (_, i) => question(`q${i}`, "Q")),
+  ],
+  ["a blank label", [question("q1", " ")]],
+  ["a long label", [question("q1", "x".repeat(101))]],
+  ["a missing ID", [question("", "Q")]],
+  ["a repeated ID", [question("q1", "A"), question("q1", "B")]],
+  ["an unknown type", [{ ...question("q1", "Q"), type: "essay" }]],
+  ["a non-boolean required", [{ ...question("q1", "Q"), required: "yes" }]],
+  ["an empty entry", [null]],
+  ["no options", choices()],
+  ["options that aren't a list", choices("AB")],
+  ["one option", choices(["A"])],
+  [
+    "a twenty-first option",
+    choices(Array.from({ length: 21 }, (_, i) => `${i}`)),
+  ],
+  ["a blank option", choices(["A", " "])],
+  ["a repeated option", choices(["A", " A "])],
+  ["a long option", choices(["A", "x".repeat(101)])],
+  ["a non-text option", choices(["A", 1])],
+])(
+  "a Service cannot be saved with %s in its questions",
+  async (_, questions) => {
+    const resource = await resourceForShop();
+    await expect(
+      change("create", {
+        name: "Lesson",
+        resource_id: resource.id,
+        questions:
+          typeof questions === "string" ? questions : JSON.stringify(questions),
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect((await services()).services).toEqual([]);
+  },
+);
+
+test("an existing Shop's definition gains questions once, keeping its Services", async () => {
+  const resource = await resourceForShop();
+  const definition = await oldDefinition();
+  const before = structuredClone(definition.fieldDefinitions);
+  // Written before the upgrade, so not through the route.
+  fakeShopify.services.set(SHOP, [
+    {
+      id: "gid://shopify/Metaobject/1",
+      type: "app--12345--service",
+      handle: "lesson",
+      capabilities: { publishable: { status: "ACTIVE" } },
+      fields: [
+        { key: "name", value: "Lesson" },
+        { key: "resource_id", value: resource.id },
+      ],
+    },
+  ]);
+  const saved = structuredClone(fakeShopify.services.get(SHOP));
+  expect((await services()).services).toEqual([
+    expect.objectContaining({ name: "Lesson", questions: [] }),
+  ]);
+  await services();
+  expect(fakeShopify.definitionUpdates).toBe(1);
+  expect(fakeShopify.definitionCreates).toBe(1);
+  expect(definition.fieldDefinitions).toEqual([
+    ...before,
+    { key: "questions", name: "Questions", type: "json" },
+  ]);
+  expect(fakeShopify.services.get(SHOP)).toEqual(saved);
+});
+
+test("simultaneous upgrades add questions once and both succeed", async () => {
+  const definition = await oldDefinition();
+  const stale = structuredClone(definition);
+  let reads = 0;
+  server.use(
+    http.post(
+      "https://:shop/admin/api/:version/graphql.json",
+      async ({ request }) => {
+        const { query } = (await request.clone().json()) as { query: string };
+        if (query.includes("query ServiceDefinition") && ++reads <= 2)
+          return HttpResponse.json({
+            data: {
+              metaobjectDefinitionByType: {
+                ...stale,
+                type: "app--12345--service",
+              },
+            },
+          });
+      },
+    ),
+  );
+  await Promise.all([services(), services()]);
+  expect(fakeShopify.definitionUpdates).toBe(2);
+  expect(
+    definition.fieldDefinitions.filter((field) => field.key === "questions"),
+  ).toHaveLength(1);
+});
+
+test("a failed definition upgrade is reported, then retried on the next load", async () => {
+  const definition = await oldDefinition();
+  server.use(
+    http.post(
+      "https://:shop/admin/api/:version/graphql.json",
+      async ({ request }) => {
+        const { query } = (await request.clone().json()) as { query: string };
+        if (query.includes("mutation UpdateServiceDefinition("))
+          return HttpResponse.json({
+            data: {
+              metaobjectDefinitionUpdate: {
+                userErrors: [{ code: "INTERNAL_ERROR", message: "Try later" }],
+              },
+            },
+          });
+      },
+    ),
+  );
+  await expect(services()).rejects.toMatchObject({ status: 422 });
+  server.resetHandlers();
+  await services();
+  expect(definition.fieldDefinitions.at(-1)?.key).toBe("questions");
 });

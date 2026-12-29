@@ -309,10 +309,12 @@ test("admin keeps the reconnect warning until successful consent restores Slots 
   expect(
     await (await setup(routeArgs(adminRequest("/app")))).json(),
   ).toMatchObject({
-    resource: {
-      ...service.resource,
-      openingHours: [{ dayOfWeek: 1, start: "09:00", end: "10:00" }],
-    },
+    resources: [
+      {
+        ...service.resource,
+        openingHours: [{ dayOfWeek: 1, start: "09:00", end: "10:00" }],
+      },
+    ],
   });
   expect(await (await slots(service.handle)).json()).toEqual(available);
 });

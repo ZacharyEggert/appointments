@@ -2,13 +2,16 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { action } from "../../app/routes/proxy.book";
 import { action as uninstall } from "../../app/routes/webhooks.app.uninstalled";
 import { action as redactShop } from "../../app/routes/webhooks.shop.redact";
+import { loader as bookings } from "../../app/routes/app.bookings";
+import { loader as adminLayout } from "../../app/routes/app";
 import { loader as slotsLoader } from "../../app/routes/proxy.slots";
 import { fakeGoogle } from "../fakes/google";
 import { fakeShopify } from "../fakes/shopify";
 import db from "../../app/db.server";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { server } from "../setup";
 import {
+  adminRequest,
   installShop,
   proxyRequest,
   routeArgs,
@@ -194,6 +197,7 @@ test("a guest receives a confirmed Booking with customer context and only a hash
       serviceId: service.id,
       emailHash:
         "8c87b489ce35cf2e2f39f80e282cb2e804932a56a213983eeeb428407d43b52d",
+      proxyPath: "/apps/appointments",
     },
   });
   expect(JSON.stringify(fakeGoogle.events[0].extendedProperties)).not.toContain(
@@ -628,13 +632,9 @@ test("missing, unpublished, and foreign Services cannot create Bookings", async 
 
 test("a logged-in customer's Booking stores the signed Shopify customer id; a body-supplied id is ignored", async () => {
   const service = await serviceForShop();
-  const response = await book(
-    service.handle,
-    { customerId: "999" },
-    {},
-    SHOP,
-    { logged_in_customer_id: "123" },
-  );
+  const response = await book(service.handle, { customerId: "999" }, {}, SHOP, {
+    logged_in_customer_id: "123",
+  });
   expect(response.status).toBe(201);
   expect(fakeGoogle.events[0].extendedProperties?.private.customerId).toBe(
     "123",
@@ -684,5 +684,263 @@ test.each([{ id: "", title: "x" }, { id: "1", title: "x".repeat(501) }, "bad"])(
       book(service.handle, { subjectProduct }),
     ).rejects.toMatchObject({ status: 400 });
     expect(fakeGoogle.writes).toEqual([]);
+  },
+);
+
+const asking = (...questions: [id: string, label: string, required?: true][]) =>
+  serviceForShop({
+    questions: JSON.stringify(
+      questions.map(([id, label, required = false]) => ({
+        id,
+        type: "text",
+        label,
+        required,
+      })),
+    ),
+  });
+
+test("answers appear in the calendar event in the merchant's order, without blanks", async () => {
+  const service = await asking(
+    ["q1", "Which guitar?", true],
+    ["q2", "Your level"],
+    ["q3", "Anything else?"],
+  );
+  const response = await book(service.handle, {
+    answers: { q3: " Left-handed ", q2: "", q1: "1962 Strat" },
+  });
+  expect(response.status).toBe(201);
+  expect(fakeGoogle.events[0].description).toMatch(
+    /\nNotes: Bring guitar\n\n• Which guitar\? 1962 Strat\n• Anything else\? Left-handed\n\nManage Booking: /,
+  );
+});
+
+test.each([
+  ["a missing required answer", { q2: "Beginner" }],
+  ["no answers", undefined],
+  ["a blank required answer", { q1: " \n " }],
+  ["an unknown question", { q1: "Strat", q9: "x" }],
+  ["an inherited property name", { q1: "Strat", constructor: "x" }],
+  ["an overlong answer", { q1: "x".repeat(256) }],
+  ["a non-text answer", { q1: 42 }],
+  ["a list", ["Strat"]],
+  ["a string", "Strat"],
+])("a Booking with %s is rejected without an event", async (_, answers) => {
+  const service = await asking(["q1", "Which guitar?", true], ["q2", "Level"]);
+  await expect(book(service.handle, { answers })).rejects.toMatchObject({
+    status: 400,
+  });
+  expect(fakeGoogle.writes).toEqual([]);
+});
+
+const askingAll = (required: boolean) =>
+  serviceForShop({
+    questions: JSON.stringify([
+      {
+        id: "amp",
+        type: "choice",
+        label: "Which amp?",
+        required,
+        options: ["Tube", "Solid state"],
+      },
+      {
+        id: "agree",
+        type: "checkbox",
+        label: "I agree to the terms.",
+        required,
+      },
+    ]),
+  });
+
+test.each([
+  [
+    { amp: "Solid state", agree: true },
+    "• Which amp? Solid state\n• I agree to the terms: Yes",
+  ],
+  [{ amp: "", agree: false }, "• I agree to the terms: No"],
+])(
+  "choice and checkbox answers %j read clearly in the event",
+  async (answers, lines) => {
+    const service = await askingAll(false);
+    expect((await book(service.handle, { answers })).status).toBe(201);
+    expect(fakeGoogle.events[0].description).toContain(
+      `\nNotes: Bring guitar\n\n${lines}\n\nManage Booking: `,
+    );
+  },
+);
+
+test.each([
+  ["an undefined option", { amp: "Digital", agree: true }],
+  ["a non-text option", { amp: ["Tube"], agree: true }],
+  ["no required choice", { amp: "", agree: true }],
+  ["an unticked required checkbox", { amp: "Tube", agree: false }],
+  ["a missing required checkbox", { amp: "Tube" }],
+  ["a non-boolean checkbox", { amp: "Tube", agree: "false" }],
+])("a Booking with %s is rejected without an event", async (_, answers) => {
+  const service = await askingAll(true);
+  await expect(book(service.handle, { answers })).rejects.toMatchObject({
+    status: 400,
+  });
+  expect(fakeGoogle.writes).toEqual([]);
+});
+
+test("a Service without questions rejects answers", async () => {
+  const service = await serviceForShop();
+  await expect(
+    book(service.handle, { answers: { q1: "x" } }),
+  ).rejects.toMatchObject({ status: 400 });
+  expect((await book(service.handle, { answers: {} })).status).toBe(201);
+});
+
+test("questions and answers can't pose as fields in the Bookings list", async () => {
+  const service = await asking(["q1", "Product"], ["q2", "Colour"]);
+  const breaks = ["\n", "\r", "\u2028", "\u2029"];
+  const response = await book(service.handle, {
+    answers: {
+      q1: "Fake",
+      q2: breaks.map((b) => `x${b}Product: Fake`).join(""),
+    },
+  });
+  expect(response.status).toBe(201);
+  const list = await bookings(routeArgs(adminRequest("/app/bookings")));
+  expect((await list.json()).bookings).toEqual([
+    expect.objectContaining({
+      service: "Lesson",
+      customer: "Jane Doe",
+      product: null,
+    }),
+  ]);
+});
+
+const longest = {
+  name: "n".repeat(200),
+  phone: "p".repeat(100),
+  notes: "o".repeat(4000),
+  answers: Object.fromEntries(
+    Array.from({ length: 5 }, (_, i) => [`q${i}`, `${i}`.repeat(255)]),
+  ),
+};
+const longestQuestions = () =>
+  asking(
+    ...Array.from({ length: 5 }, (_, i): [string, string] => [
+      `q${i}`,
+      "l".repeat(100),
+    ]),
+  );
+
+test("the longest accepted details fit in the event uncut", async () => {
+  const service = await longestQuestions();
+  expect((await book(service.handle, longest)).status).toBe(201);
+  const description = fakeGoogle.events[0].description!;
+  expect(description.length).toBeLessThanOrEqual(8192);
+  expect(description).toContain(`Notes: ${longest.notes}\n`);
+  for (const answer of Object.values(longest.answers))
+    expect(description).toContain(answer);
+  expect(description).toMatch(/\nManage Booking: \S+\.[a-f0-9]{64}$/);
+});
+
+test.each([2000, 9000])(
+  "a %i-character Service name set in Shopify can't push out the Manage link",
+  async (length) => {
+    const service = await longestQuestions();
+    fakeShopify.services
+      .get(SHOP)![0]
+      .fields.find((field) => field.key === "name")!.value = "s".repeat(length);
+    expect(
+      (await book(service.handle, { ...longest, notes: "🎸".repeat(2000) }))
+        .status,
+    ).toBe(201);
+    for (const { body } of fakeGoogle.writes) {
+      const description = body.description as string;
+      expect(description.length).toBeLessThanOrEqual(8192);
+      expect(description).not.toMatch(/\p{Surrogate}/u);
+    }
+    const description = fakeGoogle.events[0].description!;
+    expect(description).toMatch(/\nManage Booking: \S+\.[a-f0-9]{64}$/);
+    if (length === 2000) expect(description).toContain("4".repeat(255));
+  },
+);
+
+test("a stalled availability lookup is given up on, but a slow calendar write is waited for", async () => {
+  const service = await serviceForShop();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const limits = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => timeout(300));
+  try {
+    server.use(
+      http.post("https://www.googleapis.com/calendar/v3/freeBusy", () =>
+        delay("infinite"),
+      ),
+    );
+    expect((await book(service.handle)).status).toBe(503);
+    server.resetHandlers();
+    const slow = async () => {
+      await delay(600);
+      return undefined;
+    };
+    const events =
+      "https://www.googleapis.com/calendar/v3/calendars/:calendarId/events";
+    server.use(http.post(events, slow), http.patch(`${events}/:eventId`, slow));
+    expect((await book(service.handle)).status).toBe(201);
+  } finally {
+    limits.mockRestore();
+  }
+});
+
+test("a stalled Google leaves the admin usable", async () => {
+  await serviceForShop();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const limits = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => timeout(200));
+  try {
+    server.use(
+      http.get(
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+        () => delay("infinite"),
+      ),
+    );
+    expect(await adminLayout(routeArgs(adminRequest("/app")))).toMatchObject({
+      googleStatus: "connected",
+    });
+  } finally {
+    limits.mockRestore();
+  }
+});
+
+const listedBookings = async () =>
+  (await (await bookings(routeArgs(adminRequest("/app/bookings")))).json())
+    .bookings;
+
+test.each(["\n", "\r\n", "\r", "\u2028", "\u2029", "<br>", "<BR />"])(
+  "customer line breaks (%j) can't pose as Service, Customer or Product",
+  async (lineBreak) => {
+    const service = await asking(["q1", "Anything else?"]);
+    const fake = ["Service: Fake", "Customer: Fake", "Product: Fake"];
+    const text = ["x", ...fake].join(lineBreak);
+    const response = await book(service.handle, {
+      name: text,
+      phone: text,
+      notes: text,
+      answers: { q1: text },
+    });
+    expect(response.status).toBe(201);
+    const [event] = fakeGoogle.events;
+    // The list prefers the attendee's name; this checks the description.
+    event.attendees = [];
+    expect(await listedBookings()).toEqual([
+      expect.objectContaining({
+        service: "Lesson",
+        customer: `x ${fake.join(" ")}`,
+        product: null,
+      }),
+    ]);
+    expect(event.description).toContain(`\nPhone: x ${fake.join(" ")}\n`);
+    expect(event.description).toContain(`\nNotes: x\n  ${fake.join("\n  ")}\n`);
+    // Google's editor turns line breaks into <br>.
+    event.description = event.description!.replaceAll("\n", "<br>");
+    expect(await listedBookings()).toEqual([
+      expect.objectContaining({ service: "Lesson", product: null }),
+    ]);
   },
 );

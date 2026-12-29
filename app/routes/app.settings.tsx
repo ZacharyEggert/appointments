@@ -4,6 +4,7 @@ import {
   useFetcher,
   useLoaderData,
   useRouteError,
+  useSearchParams,
 } from "react-router";
 import { useState } from "react";
 import type { Resource } from "@prisma/client";
@@ -12,18 +13,32 @@ import {
   type SlotRules,
   type OpeningHours,
 } from "../slot-rules";
+import { reminderLeadHours } from "../reminder-lead";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
-import { parseSettings, shopSlotRules } from "../settings.server";
+import { listResources } from "../resources.server";
+import {
+  parseSettings,
+  shopReminders,
+  shopSlotRules,
+} from "../settings.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
-  const resource = await prisma.resource.findFirst({
-    where: { shop: session.shop },
-    orderBy: { id: "asc" },
-  });
+  const resources = await listResources(session.shop);
+  const id = new URL(request.url).searchParams.get("resource");
+  const resource = id
+    ? resources.find((r) => r.id === id)
+    : (resources[0] ?? null);
+  if (resource === undefined)
+    throw new Response("Resource not found", { status: 404 });
   return Response.json(
-    { resource, slotRules: await shopSlotRules(session.shop) },
+    {
+      resource,
+      resources,
+      slotRules: await shopSlotRules(session.shop),
+      reminders: await shopReminders(session.shop),
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -53,8 +68,12 @@ export async function action({ request }: ActionFunctionArgs) {
       : []),
     prisma.shopSettings.upsert({
       where: { shop: session.shop },
-      create: { shop: session.shop, ...settings.slotRules },
-      update: settings.slotRules,
+      create: {
+        shop: session.shop,
+        ...settings.slotRules,
+        ...settings.reminders,
+      },
+      update: { ...settings.slotRules, ...settings.reminders },
     }),
   ]);
   return Response.json({ saved: true });
@@ -72,13 +91,27 @@ const weekdays = [
 const clockTime = /^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$/;
 let nextKey = 0;
 
+interface SettingsData {
+  resource:
+    (Omit<Resource, "openingHours"> & { openingHours: OpeningHours[] }) | null;
+  resources: { id: string; name: string }[];
+  slotRules: SlotRules;
+  reminders: { enabled: boolean; leadHours: number; replyTo: string };
+}
+
 export default function Settings() {
-  const { resource, slotRules } = useLoaderData<{
-    resource:
-      | (Omit<Resource, "openingHours"> & { openingHours: OpeningHours[] })
-      | null;
-    slotRules: SlotRules;
-  }>();
+  const data = useLoaderData<SettingsData>();
+  // Remount per Resource so one's hours are never saved to another.
+  return <SettingsForm key={data.resource?.id} {...data} />;
+}
+
+function SettingsForm({
+  resource,
+  resources,
+  slotRules,
+  reminders,
+}: SettingsData) {
+  const [, setSearchParams] = useSearchParams();
   // Field values stay in the DOM (read on submit); state only tracks rows.
   const [hours, setHours] = useState(() =>
     (resource?.openingHours ?? []).map((h) => ({ ...h, key: nextKey++ })),
@@ -102,6 +135,10 @@ export default function Settings() {
               found[`end-${key}`] = "Must be after opening";
             return { dayOfWeek, start, end };
           });
+          const remindersEnabled = form.has("remindersEnabled");
+          const replyTo = String(form.get("reminderReplyTo") ?? "").trim();
+          if (remindersEnabled && !replyTo)
+            found.reminderReplyTo = "Required when reminders are on";
           setErrors(found);
           if (Object.keys(found).length) return;
           const rules = Object.fromEntries(
@@ -116,6 +153,11 @@ export default function Settings() {
                 resourceId: resource?.id,
                 openingHours,
                 slotRules: rules,
+                reminders: {
+                  enabled: remindersEnabled,
+                  leadHours: Number(form.get("reminderLeadHours")),
+                  replyTo,
+                },
               }),
             },
             { method: "post" },
@@ -126,6 +168,22 @@ export default function Settings() {
           <s-section heading="Weekly Opening hours">
             {resource ? (
               <s-stack gap="base">
+                {resources.length > 1 && (
+                  <s-select
+                    label="Resource"
+                    value={resource.id}
+                    details="Save changes before switching Resource."
+                    onChange={(event) =>
+                      setSearchParams({ resource: event.currentTarget.value })
+                    }
+                  >
+                    {resources.map(({ id, name }) => (
+                      <s-option key={id} value={id}>
+                        {name}
+                      </s-option>
+                    ))}
+                  </s-select>
+                )}
                 <s-paragraph color="subdued">
                   {resource.name} · times in {resource.timeZone}. Days without
                   hours are closed. Split overnight hours at midnight; 24:00
@@ -228,7 +286,7 @@ export default function Settings() {
               </s-stack>
             ) : (
               <s-paragraph>
-                <s-link href="/app">Choose a Resource</s-link> to set Opening
+                <s-link href="/app">Add a Resource</s-link> to set Opening
                 hours.
               </s-paragraph>
             )}
@@ -255,6 +313,32 @@ export default function Settings() {
                   />
                 ))}
               </s-grid>
+            </s-stack>
+          </s-section>
+          <s-section heading="Email reminders">
+            <s-stack gap="base">
+              <s-checkbox
+                label="Email customers a reminder before their Booking"
+                details="Bookings made inside the lead time get no reminder."
+                name="remindersEnabled"
+                defaultChecked={reminders.enabled}
+              />
+              <s-number-field
+                label="Lead time (hours)"
+                name="reminderLeadHours"
+                min={reminderLeadHours.min}
+                max={reminderLeadHours.max}
+                step={1}
+                required
+                defaultValue={String(reminders.leadHours)}
+              />
+              <s-email-field
+                label="Reply-To address"
+                details="Customer replies go here. Required when reminders are on."
+                name="reminderReplyTo"
+                defaultValue={reminders.replyTo}
+                error={errors.reminderReplyTo}
+              />
             </s-stack>
           </s-section>
           <s-stack

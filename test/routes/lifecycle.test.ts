@@ -4,6 +4,11 @@ import { action as uninstall } from "../../app/routes/webhooks.app.uninstalled";
 import { action as redactShop } from "../../app/routes/webhooks.shop.redact";
 import { loader as callback } from "../../app/routes/google.callback";
 import { loader as setup } from "../../app/routes/app._index";
+import {
+  action as saveSettings,
+  loader as settings,
+} from "../../app/routes/app.settings";
+import { defaultSlotRules } from "../../app/slot-rules";
 import { action as selectCalendar } from "../../app/routes/app.google.calendars";
 import { fakeGoogle } from "../fakes/google";
 import { fakeShopify } from "../fakes/shopify";
@@ -52,6 +57,39 @@ test("reinstall re-finds the current Service definition by type on admin setup",
     },
   });
 });
+
+const customSlotRules = {
+  durationMinutes: 45,
+  startIntervalMinutes: 20,
+  bufferBeforeMinutes: 10,
+  bufferAfterMinutes: 5,
+  minNoticeMinutes: 120,
+  maxAdvanceDays: 60,
+};
+
+function saveSlotRules(shop = SHOP) {
+  return saveSettings(
+    routeArgs(
+      adminRequest(
+        "/app/settings",
+        {
+          method: "POST",
+          body: new URLSearchParams({
+            settings: JSON.stringify({ slotRules: customSlotRules }),
+          }),
+        },
+        shop,
+      ),
+    ),
+  );
+}
+
+async function slotRules(shop = SHOP) {
+  const response = await settings(
+    routeArgs(adminRequest("/app/settings", {}, shop)),
+  );
+  return (await response.json()).slotRules;
+}
 
 const webhooks = [
   { topic: "app/uninstalled", action: uninstall },
@@ -172,7 +210,7 @@ test.each(webhooks)(
     await installShop();
     expect(
       await (await setup(routeArgs(adminRequest("/app")))).json(),
-    ).toMatchObject({ google: null, resource: null });
+    ).toMatchObject({ google: null, resources: [] });
     await expect(callback(callbackRequest(pendingState))).rejects.toMatchObject(
       { status: 400 },
     );
@@ -182,6 +220,27 @@ test.each(webhooks)(
       ).json(),
     ).toMatchObject({ google: { status: "connected" } });
     expect(fakeGoogle.revocations).toEqual(["google_refresh_token"]);
+  },
+);
+
+test.each(webhooks)(
+  "$topic resets only the authenticated Shop's Slot rule defaults",
+  async ({ topic, action }) => {
+    const otherShop = "other-shop.myshopify.com";
+    await installShop();
+    await installShop(otherShop);
+    await saveSlotRules();
+    await saveSlotRules(otherShop);
+    expect(await slotRules()).toEqual(customSlotRules);
+    // shop/redact arrives after uninstall, when the Session is already gone.
+    if (topic === "shop/redact")
+      await db.session.deleteMany({ where: { shop: SHOP } });
+
+    expect((await action(routeArgs(webhookRequest(topic)))).status).toBe(200);
+    await installShop();
+
+    expect(await slotRules()).toEqual(defaultSlotRules);
+    expect(await slotRules(otherShop)).toEqual(customSlotRules);
   },
 );
 
@@ -280,7 +339,7 @@ test("uninstall clears Google credentials, Resources, and pending consent before
   await installShop();
 
   const response = await setup(routeArgs(adminRequest("/app")));
-  expect(await response.json()).toMatchObject({ google: null, resource: null });
+  expect(await response.json()).toMatchObject({ google: null, resources: [] });
   await expect(callback(callbackRequest(pendingState))).rejects.toMatchObject({
     status: 400,
   });
@@ -291,6 +350,7 @@ test("shop/redact does not wipe a reinstalled Shop that has a Session", async ()
   const state = await consentState();
   fakeGoogle.grant();
   await callback(callbackRequest(state));
+  await saveSlotRules();
   vi.spyOn(console, "info").mockImplementation(() => {});
   expect(
     (await redactShop(routeArgs(webhookRequest("shop/redact")))).status,
@@ -298,5 +358,6 @@ test("shop/redact does not wipe a reinstalled Shop that has a Session", async ()
   expect(
     await (await setup(routeArgs(adminRequest("/app")))).json(),
   ).toMatchObject({ google: { status: "connected" } });
+  expect(await slotRules()).toEqual(customSlotRules);
   expect(fakeGoogle.revocations).toEqual([]);
 });
