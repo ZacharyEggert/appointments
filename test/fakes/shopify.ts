@@ -115,7 +115,7 @@ export const shopifyHandlers = [
           data: { product: title ? { id: variables.id, title } : null },
         });
       }
-      if (query.includes("query ReminderShop"))
+      if (query.includes("query ShopInfo"))
         return HttpResponse.json({ data: { shop: fakeShopify.shop } });
       if (query.includes("query ShopSetup")) {
         return HttpResponse.json({

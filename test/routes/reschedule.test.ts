@@ -3,6 +3,7 @@ import { http, HttpResponse } from "msw";
 import { action as book } from "../../app/routes/proxy.book";
 import { action, loader } from "../../app/routes/proxy.manage";
 import { loader as bookings } from "../../app/routes/app.bookings";
+import { action as changeResource } from "../../app/routes/app.google.calendars";
 import { action as changeService } from "../../app/routes/app.services";
 import { fakeGoogle } from "../fakes/google";
 import { server } from "../setup";
@@ -317,6 +318,70 @@ test("a cancelled Booking can't be rescheduled", async () => {
     "Booking cancelled",
   );
   expect(fakeGoogle.writes).toEqual([]);
+});
+
+test("a cancel during a move waits for it, then cancels the moved Booking", async () => {
+  const { token } = await makeBooking((await service()).handle);
+  let cancel: Promise<Response> | undefined;
+  server.use(
+    http.post("https://www.googleapis.com/calendar/v3/freeBusy", async () => {
+      cancel ??= action(
+        routeArgs(
+          new Request(proxyRequest("/proxy/manage", { token }), {
+            method: "POST",
+          }),
+        ),
+      ) as Promise<Response>;
+      // Give an unserialised cancel time to finish first.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }),
+  );
+  expect(await move(token, "2026-11-16T18:00:00Z")).toContain("was moved");
+  expect(await text(await cancel!)).toContain("Booking cancelled");
+  expect(fakeGoogle.events).toEqual([]);
+  expect(emails().map((write) => write.method)).toEqual(["PATCH", "DELETE"]);
+});
+
+test("a move that Google answers with a cancelled event is not reported as moved", async () => {
+  const { token, event } = await makeBooking((await service()).handle);
+  server.use(
+    http.patch(
+      "https://www.googleapis.com/calendar/v3/calendars/:calendarId/events/:eventId",
+      () =>
+        HttpResponse.json({
+          ...event,
+          status: "cancelled",
+          start: { dateTime: "2026-11-16T18:00:00Z" },
+          end: { dateTime: "2026-11-16T18:30:00Z" },
+        }),
+    ),
+  );
+  const page = await move(token, "2026-11-16T18:00:00Z");
+  expect(page).toContain("Booking cancelled");
+  expect(page).not.toContain("was moved");
+});
+
+test("a Booking whose calendar no longer has a Resource can still be cancelled", async () => {
+  const { handle, id, resource } = await service();
+  const { token } = await makeBooking(handle);
+  const post = (path: string, fields: Record<string, string>) =>
+    routeArgs(
+      adminRequest(path, {
+        method: "POST",
+        body: new URLSearchParams(fields),
+      }),
+    );
+  await changeService(post("/app/services", { intent: "delete", id }));
+  await changeResource(
+    post("/app/google/calendars", { intent: "remove", id: resource.id }),
+  );
+  const response = await action(
+    routeArgs(
+      new Request(proxyRequest("/proxy/manage", { token }), { method: "POST" }),
+    ),
+  );
+  expect(await text(response as Response)).toContain("Booking cancelled");
+  expect(fakeGoogle.events).toEqual([]);
 });
 
 test("invalid and foreign Manage links can't reschedule", async () => {

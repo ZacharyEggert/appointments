@@ -1,7 +1,9 @@
 import type { ActionFunctionArgs } from "react-router";
 import { randomUUID } from "node:crypto";
 import { authenticate } from "../shopify.server";
-import { graphql, storefrontService } from "../services.server";
+import { graphql } from "../admin-graphql.server";
+import { DEFAULT_PROXY_PATH } from "../manage-link.server";
+import { storefrontService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
 import { book, type SubjectProduct } from "../booking.server";
 import { answerQuestions } from "../questions";
@@ -98,8 +100,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const answers = answerQuestions(service.questions, input.answers);
   if (!answers) invalid("Invalid answers");
   const proxyPath =
-    new URL(request.url).searchParams.get("path_prefix") ??
-    "/apps/appointments";
+    new URL(request.url).searchParams.get("path_prefix") ?? DEFAULT_PROXY_PATH;
   // Signed by the app proxy; empty for guests.
   const customerId =
     new URL(request.url).searchParams.get("logged_in_customer_id") || undefined;

@@ -1,14 +1,17 @@
 import prisma from "./db.server";
+import { loadShopInfo, type ShopInfo } from "./admin-graphql.server";
+import { parseBookingDescription } from "./booking-description.server";
 import { emailHash } from "./customer-email.server";
 import {
+  getGoogleEvent,
   isOwnEvent,
   upcomingAppEvents,
   type GoogleEvent,
 } from "./google-calendar.server";
 import { escapeHtml } from "./html.server";
-import { manageLink } from "./manage-link.server";
-import { graphql } from "./services.server";
+import { DEFAULT_PROXY_PATH, manageLink } from "./manage-link.server";
 import { unauthenticated } from "./shopify.server";
+import { displayTime } from "./timestamp.server";
 
 const HOUR = 3_600_000;
 
@@ -22,11 +25,6 @@ interface Email {
   replyTo: string;
   subject: string;
   html: string;
-}
-
-interface ShopInfo {
-  name: string;
-  ianaTimezone: string;
 }
 
 export async function sweepReminders() {
@@ -55,25 +53,28 @@ export async function sweepReminders() {
     let info: ShopInfo | undefined;
     for (const calendarId of new Set(resources.map((r) => r.calendarId))) {
       try {
-        for (const { event, start, to } of await dueBookings(
+        for (const { event, start } of await dueBookings(
           shop,
           calendarId,
           reminderLeadHours * HOUR,
         )) {
-          info ??= await shopInfo(shop);
-          const sent = await remind(
+          const shopInfo = (info ??= await loadShopInfo(
+            (await unauthenticated.admin(shop)).admin,
+          ));
+          const outcome = await remind(
             shop,
+            calendarId,
             event.id,
             start,
             { apiKey, from },
-            {
+            (fresh, to) => ({
               to,
               replyTo: reminderReplyTo,
-              ...reminder(shop, info, calendarId, event, start),
-            },
+              ...reminder(shop, shopInfo, calendarId, fresh, start),
+            }),
           );
-          if (sent === "sent") total.sent++;
-          if (sent === "failed") total.failed++;
+          if (outcome === "sent") total.sent++;
+          if (outcome === "failed") total.failed++;
         }
       } catch {
         // Upstream errors can quote customer details, so none are logged here.
@@ -95,11 +96,6 @@ async function dueBookings(shop: string, calendarId: string, lead: number) {
   );
   return events.flatMap((event) => {
     const start = new Date(event.start.dateTime ?? NaN);
-    const hash = event.extendedProperties?.private?.emailHash;
-    // The merchant may have added other guests in Google.
-    const to = event.attendees?.find(
-      (attendee) => attendee.email && emailHash(attendee.email) === hash,
-    )?.email;
     const due =
       // Google ORs private property filters, so ownership is checked here.
       isOwnEvent(event, shop) &&
@@ -107,30 +103,16 @@ async function dueBookings(shop: string, calendarId: string, lead: number) {
       start.getTime() > now &&
       start.getTime() <= now + lead &&
       Date.parse(event.created) <= start.getTime() - lead;
-    return due && to ? [{ event, start, to }] : [];
+    return due && customerEmail(event) ? [{ event, start }] : [];
   });
 }
 
-async function shopInfo(shop: string) {
-  const { admin } = await unauthenticated.admin(shop);
-  const result = await graphql<{ shop: ShopInfo }>(
-    admin,
-    "query ReminderShop { shop { name ianaTimezone } }",
-  );
-  return result.shop;
-}
-
-function displayTime(start: Date, timeZone: string) {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  }).format(start);
+function customerEmail(event: GoogleEvent) {
+  const hash = event.extendedProperties?.private?.emailHash;
+  // The merchant may have added other guests in Google.
+  return event.attendees?.find(
+    (attendee) => attendee.email && emailHash(attendee.email) === hash,
+  )?.email;
 }
 
 function reminder(
@@ -141,9 +123,8 @@ function reminder(
   start: Date,
 ) {
   const properties = event.extendedProperties?.private;
-  // Google's editor turns line breaks into <br>.
   const service =
-    /^Service: (.+?)(?:<br|$)/m.exec(event.description ?? "")?.[1] ?? "Booking";
+    parseBookingDescription(event.description).service || "Booking";
   let time;
   try {
     // Only remote Bookings have a customer timezone.
@@ -158,7 +139,7 @@ function reminder(
     shop,
     calendarId,
     event.id,
-    properties?.proxyPath || "/apps/appointments",
+    properties?.proxyPath || DEFAULT_PROXY_PATH,
   );
   const meet = event.hangoutLink;
   return {
@@ -171,10 +152,11 @@ ${meet ? `<p><a href="${escapeHtml(meet)}">Join with Google Meet</a></p>\n` : ""
 
 async function remind(
   shop: string,
+  calendarId: string,
   eventId: string,
   startsAt: Date,
   config: EmailConfig,
-  email: Email,
+  compose: (event: GoogleEvent, to: string) => Email,
 ) {
   const key = { shop, eventId, startsAt };
   const { count } = await prisma.reminderDelivery.createMany({
@@ -182,7 +164,27 @@ async function remind(
     skipDuplicates: true,
   });
   if (!count) return "already-claimed";
-  const result = await sendEmail(config, email);
+  const release = () => prisma.reminderDelivery.deleteMany({ where: key });
+  // The Booking may have changed since the sweep listed it.
+  let event;
+  try {
+    event = await getGoogleEvent(shop, calendarId, eventId);
+  } catch {
+    await release();
+    console.warn({ event: "reminder-lookup-failed", shop, eventId });
+    return "failed";
+  }
+  const to = event && customerEmail(event);
+  if (
+    !event ||
+    !to ||
+    !isOwnEvent(event, shop) ||
+    Date.parse(event.start.dateTime ?? "") !== startsAt.getTime()
+  ) {
+    await release();
+    return "skipped";
+  }
+  const result = await sendEmail(config, compose(event, to));
   if (result.outcome === "sent") return "sent";
   console.warn({
     event: "reminder-send-failed",
@@ -193,8 +195,7 @@ async function remind(
     error: result.error,
   });
   // An unknown outcome keeps its claim: a missed reminder beats a duplicate.
-  if (result.outcome === "rejected")
-    await prisma.reminderDelivery.deleteMany({ where: key });
+  if (result.outcome === "rejected") await release();
   return "failed";
 }
 

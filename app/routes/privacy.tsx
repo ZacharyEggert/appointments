@@ -24,7 +24,11 @@ export default function Privacy() {
         <li>
           Google OAuth tokens for the one Google account the merchant connects. Tokens are encrypted at rest.
         </li>
-        <li>The ID and time zone of the Google calendar the merchant selects, Opening hours, and default Slot rules.</li>
+        <li>The ID and time zone of each Google calendar the merchant selects, Opening hours, and default Slot rules.</li>
+        <li>
+          The IDs of calendars the merchant previously used with the App, so customer privacy requests still reach
+          Bookings on them.
+        </li>
         <li>Email reminder settings: whether they are on, how long before a Booking to send them, and the Reply-To address.</li>
       </ul>
       <p>
@@ -34,11 +38,13 @@ export default function Privacy() {
 
       <h3>From customers</h3>
       <p>
-        When a customer books, they provide a name, email address, and optionally a phone number and notes. If
+        When a customer books, they provide a name, email address, and optionally a phone number and notes. The
+        merchant can add their own questions to a Service, and we collect the customer&apos;s answers. For remote Bookings
+        we also collect the customer&apos;s time zone, to show times correctly. If
         they are logged in to the store, Shopify tells us their customer ID. We do <strong>not</strong> keep a copy of
         Bookings in our database. The Booking details are written directly as an event on the merchant's Google
         Calendar, with the customer added as an attendee. The event also stores the store domain, Service ID,
-        product ID (if booked from a product page), Shopify customer ID (if logged in), and a one-way SHA-256 hash of
+        product ID (if booked from a product page), customer&apos;s time zone (for remote Bookings), Shopify customer ID (if logged in), and a one-way SHA-256 hash of
         the customer's email address, so Bookings can be found later for cancellation and privacy requests.
       </p>
       <p>
@@ -94,7 +100,7 @@ export default function Privacy() {
         </li>
         <li>
           When Shopify sends us a customer redaction request, we remove that customer's personal details from
-          matching Booking events (name, contact details, notes, attendee entry, and stored identifiers) while
+          matching Booking events (name, contact details, notes, answers, time zone, attendee entry, and stored identifiers) while
           keeping the time blocked on the calendar. If the merchant has disconnected Google or uninstalled the
           App, we can no longer reach those events; the merchant can delete them directly in Google Calendar.
         </li>

@@ -4,7 +4,11 @@ import {
   GoogleDisconnectedError,
   listGoogleCalendars,
 } from "../google-calendar.server";
-import { withResourcesLock } from "../resources.server";
+import {
+  lockResource,
+  rememberCalendar,
+  withResourcesLock,
+} from "../resources.server";
 import { listServices } from "../services.server";
 import { invalid } from "../settings.server";
 import { defaultSlotRules } from "../slot-rules";
@@ -45,6 +49,8 @@ export async function action({ request }: ActionFunctionArgs) {
           `${resource.name} is still used by: ${services.map((s) => s.name).join(", ")}. Choose another Resource for each, or delete them, then try again.`,
           409,
         );
+      await lockResource(tx, id);
+      await rememberCalendar(tx, resource);
       await tx.resource.delete({ where: { id, shop } });
       return Response.json({ removed: true });
     });
@@ -72,8 +78,9 @@ export async function action({ request }: ActionFunctionArgs) {
     name: name || calendar.summaryOverride || calendar.summary,
   };
   return withResourcesLock(shop, async (tx) => {
-    if (id && !(await tx.resource.findFirst({ where: { id, shop } })))
-      return notFound();
+    const existing =
+      id && (await tx.resource.findFirst({ where: { id, shop } }));
+    if (id && !existing) return notFound();
     const taken = await tx.resource.findFirst({
       where: { shop, calendarId: calendar.id, NOT: { id } },
     });
@@ -82,6 +89,10 @@ export async function action({ request }: ActionFunctionArgs) {
         `${taken.name} already uses this calendar. Choose another calendar.`,
         409,
       );
+    if (existing && existing.calendarId !== calendar.id) {
+      await lockResource(tx, id);
+      await rememberCalendar(tx, existing);
+    }
     const resource = id
       ? await tx.resource.update({ where: { id, shop }, data })
       : await tx.resource.create({ data: { shop, ...data } });

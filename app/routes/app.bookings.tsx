@@ -13,6 +13,8 @@ import {
   reschedule,
   rescheduleSlotsOn,
 } from "../booking.server";
+import { loadShopInfo } from "../admin-graphql.server";
+import { parseBookingDescription } from "../booking-description.server";
 import { bookedService } from "../services.server";
 import { shopSlotRules } from "../settings.server";
 import { isLocalDate, localDate } from "../timestamp.server";
@@ -34,40 +36,50 @@ interface BookingRow {
 }
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  const { session } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const headers = { "Cache-Control": "no-store" };
   const resources = await listResources(session.shop);
   const now = new Date();
+  const unavailable: string[] = [];
   try {
     const events = await Promise.all(
-      resources.map(async (resource) =>
-        (await upcomingAppEvents(session.shop, resource.calendarId, now)).map(
-          (event) => ({ resource, event }),
-        ),
-      ),
+      resources.map(async (resource) => {
+        try {
+          return (
+            await upcomingAppEvents(session.shop, resource.calendarId, now)
+          ).map((event) => ({ resource, event }));
+        } catch (error) {
+          if (error instanceof GoogleDisconnectedError) throw error;
+          unavailable.push(resource.name);
+          return [];
+        }
+      }),
     );
+    const { ianaTimezone: timeZone } = await loadShopInfo(admin);
     const bookings: BookingRow[] = events
       .flat()
       .filter(
         ({ event }) =>
           event.status !== "cancelled" && isOwnEvent(event, session.shop),
       )
-      .map(({ resource, event: e }) => ({
-        id: e.id,
-        calendarId: resource.calendarId,
-        start: e.start.dateTime ?? e.start.date ?? "",
-        resource: resource.name,
-        service: /^Service: (.*)$/m.exec(e.description ?? "")?.[1] ?? "",
-        customer:
-          e.attendees?.[0]?.displayName ??
-          /^Customer: (.*)$/m.exec(e.description ?? "")?.[1] ??
-          "",
-        // Subject product title lives in the description (see booking.server.ts)
-        product: /^Product: (.*)$/m.exec(e.description ?? "")?.[1] ?? null,
-      }))
+      .map(({ resource, event: e }) => {
+        const details = parseBookingDescription(e.description);
+        return {
+          id: e.id,
+          calendarId: resource.calendarId,
+          start: e.start.dateTime ?? e.start.date ?? "",
+          resource: resource.name,
+          service: details.service,
+          customer: e.attendees?.[0]?.displayName ?? details.customer,
+          product: details.product || null,
+        };
+      })
       // Parse: Google's offsets can differ between calendars.
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
-    return Response.json({ disconnected: false, bookings }, { headers });
+    return Response.json(
+      { disconnected: false, timeZone, unavailable, bookings },
+      { headers },
+    );
   } catch (error) {
     if (!(error instanceof GoogleDisconnectedError)) throw error;
     return Response.json({ disconnected: true, bookings: [] }, { headers });
@@ -182,11 +194,20 @@ export function shouldRevalidate({
   return intent === "reschedule" || defaultShouldRevalidate;
 }
 
-const formatStart = (start: string, timeZone?: string) =>
+const formatStart = (start: string, timeZone: string) =>
   new Date(start).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    // An all-day event is a date only, the same in every timezone.
+    ...(start.includes("T")
+      ? {
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone,
+          timeZoneName: "short",
+        }
+      : { timeZone: "UTC" }),
   });
 
 const formatSlot = (start: string, timeZone: string) =>
@@ -206,8 +227,16 @@ interface MoveResult {
 }
 
 export default function Bookings() {
-  const { disconnected, bookings } = useLoaderData<{
+  const {
+    disconnected,
+    timeZone = "UTC",
+    unavailable = [],
+    bookings,
+  } = useLoaderData<{
     disconnected: boolean;
+    // Missing while Google is disconnected, when nothing is listed.
+    timeZone?: string;
+    unavailable?: string[];
     bookings: BookingRow[];
   }>();
   const cancel = useFetcher<{ cancelled?: true; error?: string }>();
@@ -253,11 +282,18 @@ export default function Bookings() {
           Google notifies the customer.
         </s-banner>
       )}
+      {unavailable.length > 0 && (
+        <s-banner tone="warning" heading="Some Bookings couldn't be loaded">
+          Google Calendar didn&apos;t return Bookings for:{" "}
+          {unavailable.join(", ")}. Reload to try again.
+        </s-banner>
+      )}
       <s-section padding={bookings.length ? "none" : "base"}>
         {bookings.length === 0 ? (
           <s-paragraph color="subdued">
-            No upcoming Bookings. New Bookings appear here and in Google
-            Calendar.
+            {unavailable.length
+              ? "No Bookings to show."
+              : "No upcoming Bookings. New Bookings appear here and in Google Calendar."}
           </s-paragraph>
         ) : (
           <s-table>
@@ -272,7 +308,7 @@ export default function Bookings() {
             <s-table-body>
               {bookings.map((b) => (
                 <s-table-row key={`${b.calendarId} ${b.id}`}>
-                  <s-table-cell>{formatStart(b.start)}</s-table-cell>
+                  <s-table-cell>{formatStart(b.start, timeZone)}</s-table-cell>
                   <s-table-cell>{b.service}</s-table-cell>
                   <s-table-cell>{b.resource}</s-table-cell>
                   <s-table-cell>{b.customer || "—"}</s-table-cell>
@@ -280,7 +316,7 @@ export default function Bookings() {
                   <s-table-cell>
                     <s-button
                       variant="tertiary"
-                      accessibilityLabel={`Reschedule ${b.service} for ${b.customer || "customer"}, ${formatStart(b.start)}`}
+                      accessibilityLabel={`Reschedule ${b.service} for ${b.customer || "customer"}, ${formatStart(b.start, timeZone)}`}
                       disabled={busy}
                       commandFor="reschedule-booking"
                       command="--show"
@@ -294,7 +330,7 @@ export default function Bookings() {
                     <s-button
                       tone="critical"
                       variant="tertiary"
-                      accessibilityLabel={`Cancel ${b.service} for ${b.customer || "customer"}, ${formatStart(b.start)}`}
+                      accessibilityLabel={`Cancel ${b.service} for ${b.customer || "customer"}, ${formatStart(b.start, timeZone)}`}
                       disabled={busy}
                       commandFor="cancel-booking"
                       command="--show"
@@ -313,8 +349,8 @@ export default function Bookings() {
         {selected && (
           <s-paragraph>
             {selected.service} for {selected.customer || "customer"},{" "}
-            {formatStart(selected.start)}. Google will email the customer, and
-            the time becomes available again.
+            {formatStart(selected.start, timeZone)}. Google will email the
+            customer, and the time becomes available again.
           </s-paragraph>
         )}
         <s-button
@@ -354,8 +390,8 @@ export default function Bookings() {
           {selected && (
             <s-paragraph>
               {selected.service} for {selected.customer || "customer"}, now{" "}
-              {formatStart(selected.start, offer?.timeZone)}. Google will email
-              the customer the new time.
+              {formatStart(selected.start, timeZone)}. Google will email the
+              customer the new time.
             </s-paragraph>
           )}
           {moving && <s-spinner accessibilityLabel="Loading" />}

@@ -12,6 +12,7 @@ export async function deleteShopData(shop: string) {
     db.bookingRateLimit.deleteMany({ where: { shop } }),
     db.googleOAuthState.deleteMany({ where: { shop } }),
     db.googleConnection.deleteMany({ where: { shop } }),
+    db.previousCalendar.deleteMany({ where: { shop } }),
     db.resource.deleteMany({ where: { shop } }),
     db.shopSettings.deleteMany({ where: { shop } }),
     db.session.deleteMany({ where: { shop } }),

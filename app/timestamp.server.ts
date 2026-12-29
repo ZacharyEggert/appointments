@@ -10,6 +10,20 @@ export function isIanaTimeZone(value: unknown): value is string {
   }
 }
 
+/** A Booking time as customers read it. */
+export function displayTime(time: Date, timeZone: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(time);
+}
+
 // YYYY-MM-DD, as date inputs use.
 export function localDate(time: number, timeZone: string) {
   return new Intl.DateTimeFormat("en-CA", {

@@ -3,11 +3,12 @@ import { action } from "../../app/routes/proxy.book";
 import { action as uninstall } from "../../app/routes/webhooks.app.uninstalled";
 import { action as redactShop } from "../../app/routes/webhooks.shop.redact";
 import { loader as bookings } from "../../app/routes/app.bookings";
+import { loader as adminLayout } from "../../app/routes/app";
 import { loader as slotsLoader } from "../../app/routes/proxy.slots";
 import { fakeGoogle } from "../fakes/google";
 import { fakeShopify } from "../fakes/shopify";
 import db from "../../app/db.server";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { server } from "../setup";
 import {
   adminRequest,
@@ -856,5 +857,90 @@ test.each([2000, 9000])(
     const description = fakeGoogle.events[0].description!;
     expect(description).toMatch(/\nManage Booking: \S+\.[a-f0-9]{64}$/);
     if (length === 2000) expect(description).toContain("4".repeat(255));
+  },
+);
+
+test("a stalled availability lookup is given up on, but a slow calendar write is waited for", async () => {
+  const service = await serviceForShop();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const limits = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => timeout(300));
+  try {
+    server.use(
+      http.post("https://www.googleapis.com/calendar/v3/freeBusy", () =>
+        delay("infinite"),
+      ),
+    );
+    expect((await book(service.handle)).status).toBe(503);
+    server.resetHandlers();
+    const slow = async () => {
+      await delay(600);
+      return undefined;
+    };
+    const events =
+      "https://www.googleapis.com/calendar/v3/calendars/:calendarId/events";
+    server.use(http.post(events, slow), http.patch(`${events}/:eventId`, slow));
+    expect((await book(service.handle)).status).toBe(201);
+  } finally {
+    limits.mockRestore();
+  }
+});
+
+test("a stalled Google leaves the admin usable", async () => {
+  await serviceForShop();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const limits = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => timeout(200));
+  try {
+    server.use(
+      http.get(
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+        () => delay("infinite"),
+      ),
+    );
+    expect(await adminLayout(routeArgs(adminRequest("/app")))).toMatchObject({
+      googleStatus: "connected",
+    });
+  } finally {
+    limits.mockRestore();
+  }
+});
+
+const listedBookings = async () =>
+  (await (await bookings(routeArgs(adminRequest("/app/bookings")))).json())
+    .bookings;
+
+test.each(["\n", "\r\n", "\r", "\u2028", "\u2029", "<br>", "<BR />"])(
+  "customer line breaks (%j) can't pose as Service, Customer or Product",
+  async (lineBreak) => {
+    const service = await asking(["q1", "Anything else?"]);
+    const fake = ["Service: Fake", "Customer: Fake", "Product: Fake"];
+    const text = ["x", ...fake].join(lineBreak);
+    const response = await book(service.handle, {
+      name: text,
+      phone: text,
+      notes: text,
+      answers: { q1: text },
+    });
+    expect(response.status).toBe(201);
+    const [event] = fakeGoogle.events;
+    // The list prefers the attendee's name; this checks the description.
+    event.attendees = [];
+    expect(await listedBookings()).toEqual([
+      expect.objectContaining({
+        service: "Lesson",
+        customer: `x ${fake.join(" ")}`,
+        product: null,
+      }),
+    ]);
+    expect(event.description).toContain(`\nPhone: x ${fake.join(" ")}\n`);
+    expect(event.description).toContain(`\nNotes: x\n  ${fake.join("\n  ")}\n`);
+    // Google's editor turns line breaks into <br>.
+    event.description = event.description!.replaceAll("\n", "<br>");
+    expect(await listedBookings()).toEqual([
+      expect.objectContaining({ service: "Lesson", product: null }),
+    ]);
   },
 );

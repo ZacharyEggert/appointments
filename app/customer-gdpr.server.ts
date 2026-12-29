@@ -1,6 +1,7 @@
 import db from "./db.server";
 import { emailHash } from "./customer-email.server";
 import {
+  CalendarGoneError,
   GoogleDisconnectedError,
   googleEventsByProperty,
   isOwnEvent,
@@ -18,7 +19,8 @@ async function collectCustomerData(
   payload: CustomerPayload,
   webhookId: string,
 ) {
-  const bookings = await customerBookings(shop, payload);
+  const { bookings, incomplete } = await customerBookings(shop, payload);
+  if (incomplete) throw new Error("Google export incomplete");
   console.info(
     JSON.stringify({
       event: "customer-data-request",
@@ -30,41 +32,57 @@ async function collectCustomerData(
   );
 }
 
+/** `incomplete` means a lookup failed; what was found is still returned. */
 async function customerBookings(shop: string, payload: CustomerPayload) {
   const email = payload.customer?.email;
   const filters: [string, string][] = [];
   if (email?.trim()) filters.push(["emailHash", emailHash(email)]);
   if (payload.customer?.id != null)
     filters.push(["customerId", String(payload.customer.id)]);
-  if (!filters.length) return [];
+  if (!filters.length) return { bookings: [], incomplete: false };
   const connection = await db.googleConnection.findUnique({ where: { shop } });
   if (!connection || connection.status !== "connected")
     throw new GoogleDisconnectedError();
-  const resources = await db.resource.findMany({ where: { shop } });
-  const bookings = [];
-  for (const calendarId of new Set(
-    resources.map((resource) => resource.calendarId),
-  )) {
+  // Current first: a calendar moves from this list to the other.
+  const current = new Set(
+    (await db.resource.findMany({ where: { shop } })).map((r) => r.calendarId),
+  );
+  const previous = await db.previousCalendar.findMany({ where: { shop } });
+  const bookings: { calendarId: string; event: GoogleEvent }[] = [];
+  let incomplete = false;
+  for (const calendarId of new Set([
+    ...current,
+    ...previous.map((calendar) => calendar.calendarId),
+  ])) {
     const events = new Map<string, GoogleEvent>();
     for (const [key, value] of filters) {
-      for (const event of await googleEventsByProperty(
-        shop,
-        calendarId,
-        key,
-        value,
-      ))
-        events.set(event.id, event);
+      try {
+        for (const event of await googleEventsByProperty(
+          shop,
+          calendarId,
+          key,
+          value,
+        ))
+          events.set(event.id, event);
+      } catch (error) {
+        if (error instanceof GoogleDisconnectedError) throw error;
+        if (error instanceof CalendarGoneError && !current.has(calendarId)) {
+          console.warn({ event: "customer-gdpr-calendar-gone", shop });
+          break;
+        }
+        incomplete = true;
+      }
     }
     for (const event of events.values()) {
       if (isOwnEvent(event, shop)) bookings.push({ calendarId, event });
     }
   }
-  return bookings;
+  return { bookings, incomplete };
 }
 
 async function redactCustomer(shop: string, payload: CustomerPayload) {
-  const bookings = await customerBookings(shop, payload);
-  let failed = false;
+  const { bookings, incomplete } = await customerBookings(shop, payload);
+  let failed = incomplete;
   for (const { calendarId, event } of bookings) {
     const properties = Object.fromEntries(
       Object.entries(event.extendedProperties?.private ?? {}).map(

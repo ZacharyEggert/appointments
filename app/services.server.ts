@@ -1,4 +1,5 @@
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
+import { graphql } from "./admin-graphql.server";
 import { slotRuleFields, type SlotRules } from "./slot-rules";
 import { parseQuestions } from "./questions";
 
@@ -36,63 +37,69 @@ export function readService(object: Metaobject, defaults: SlotRules) {
 }
 export type Service = ReturnType<typeof readService>;
 
+/** `service` is null if missing, unpublished or not one of ours. */
+async function publishedService(
+  admin: AdminApiContext,
+  operation: string,
+  lookup: string,
+  variables: Record<string, unknown>,
+  defaults: SlotRules,
+) {
+  const {
+    shop,
+    metaobjectDefinitionByType: definition,
+    service,
+  } = await graphql<{
+    shop: { ianaTimezone: string };
+    metaobjectDefinitionByType: Definition | null;
+    service: Metaobject | null;
+  }>(
+    admin,
+    `query ${operation} {
+    shop { ianaTimezone }
+    metaobjectDefinitionByType(type: "$app:service") { id type }
+    service: ${lookup} { ${serviceSelection} }
+  }`,
+    variables,
+  );
+  const published =
+    service?.type === definition?.type &&
+    service?.capabilities.publishable.status === "ACTIVE";
+  return {
+    service: published && service ? readService(service, defaults) : null,
+    shopTimeZone: shop.ianaTimezone,
+  };
+}
+
 export async function storefrontService(
   admin: AdminApiContext,
   handle: string,
   defaults: SlotRules,
 ) {
-  const result = await graphql<{
-    shop: { ianaTimezone: string };
-    metaobjectDefinitionByType: Definition | null;
-    service: Metaobject | null;
-  }>(
+  const { service, shopTimeZone } = await publishedService(
     admin,
-    `query SlotService($handle: MetaobjectHandleInput!) {
-    shop { ianaTimezone }
-    metaobjectDefinitionByType(type: "$app:service") { id type }
-    service: metaobjectByHandle(handle: $handle) { ${serviceSelection} }
-  }`,
+    "SlotService($handle: MetaobjectHandleInput!)",
+    "metaobjectByHandle(handle: $handle)",
     { handle: { type: "$app:service", handle } },
+    defaults,
   );
-  if (
-    !result.service ||
-    result.service.type !== result.metaobjectDefinitionByType?.type ||
-    result.service.capabilities.publishable.status !== "ACTIVE"
-  )
-    throw new Response("Service not found", { status: 404 });
-  return {
-    service: readService(result.service, defaults),
-    shopTimeZone: result.shop.ianaTimezone,
-  };
+  if (!service) throw new Response("Service not found", { status: 404 });
+  return { service, shopTimeZone };
 }
 
 // `service` is null once the Booking's Service is deleted or unpublished.
-export async function bookedService(
+export function bookedService(
   admin: AdminApiContext,
   id: string,
   defaults: SlotRules,
 ) {
-  const result = await graphql<{
-    shop: { ianaTimezone: string };
-    metaobjectDefinitionByType: Definition | null;
-    service: Metaobject | null;
-  }>(
+  return publishedService(
     admin,
-    `query BookedService($id: ID!) {
-    shop { ianaTimezone }
-    metaobjectDefinitionByType(type: "$app:service") { id type }
-    service: metaobject(id: $id) { ${serviceSelection} }
-  }`,
+    "BookedService($id: ID!)",
+    "metaobject(id: $id)",
     { id },
+    defaults,
   );
-  const active =
-    result.service?.type === result.metaobjectDefinitionByType?.type &&
-    result.service?.capabilities.publishable.status === "ACTIVE";
-  return {
-    service:
-      active && result.service ? readService(result.service, defaults) : null,
-    shopTimeZone: result.shop.ianaTimezone,
-  };
 }
 
 export async function listServices(
@@ -217,18 +224,6 @@ interface UserError {
 interface Definition {
   id: string;
   type: string;
-}
-
-export async function graphql<T>(
-  admin: AdminApiContext,
-  query: string,
-  variables = {},
-) {
-  const response = await admin.graphql(query, { variables });
-  const result = (await response.json()) as { data?: T; errors?: unknown };
-  if (!result.data || result.errors)
-    throw new Response("Could not load Services from Shopify", { status: 502 });
-  return result.data;
 }
 
 const questionsField = { key: "questions", name: "Questions", type: "json" };

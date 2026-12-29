@@ -11,10 +11,15 @@ import {
   type GoogleEvent,
 } from "../google-calendar.server";
 import { escapeHtml } from "../html.server";
-import { verifyManageToken } from "../manage-link.server";
+import { DEFAULT_PROXY_PATH, verifyManageToken } from "../manage-link.server";
 import { bookedService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
-import { isLocalDate, localDate, timestamp } from "../timestamp.server";
+import {
+  displayTime,
+  isLocalDate,
+  localDate,
+  timestamp,
+} from "../timestamp.server";
 
 const noStore = { headers: { "Cache-Control": "no-store" } };
 
@@ -26,20 +31,11 @@ function unavailable(): never {
 
 function readableTime(time: GoogleEvent["start"], timeZone: string) {
   if (!time.dateTime) return time.date ?? "";
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  }).format(new Date(time.dateTime));
+  return displayTime(new Date(time.dateTime), timeZone);
 }
 
 const cancelledPage =
-  "<h1>Booking cancelled</h1><p>To reschedule, return to the Service and book again.</p>";
+  "<h1>Booking cancelled</h1><p>To make a new Booking, return to the Service.</p>";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   return manage(request);
@@ -110,7 +106,7 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
   }
   if (date && !isLocalDate(date)) invalid("Choose a valid date");
 
-  const prefix = query.get("path_prefix") ?? "/apps/appointments";
+  const prefix = query.get("path_prefix") ?? DEFAULT_PROXY_PATH;
   const manageUrl = `${escapeHtml(prefix)}/manage`;
   let rescheduleForms = "";
   if (service && event.start.dateTime) {

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { action, loader } from "../../app/routes/app.bookings";
 import { loader as slots } from "../../app/routes/proxy.slots";
+import { action as changeResource } from "../../app/routes/app.google.calendars";
 import { fakeGoogle } from "../fakes/google";
+import { fakeShopify } from "../fakes/shopify";
 import {
   adminRequest,
   installShop,
@@ -18,7 +20,10 @@ beforeEach(async () => {
   vi.setSystemTime(new Date("2026-11-09T16:00:00Z"));
   await installShop();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const load = async () =>
   (await loader(routeArgs(adminRequest("/app/bookings")))).json();
@@ -59,6 +64,8 @@ test("lists upcoming Bookings by start with Service, customer and Subject produc
   });
   expect(await load()).toEqual({
     disconnected: false,
+    timeZone: "America/Los_Angeles",
+    unavailable: [],
     bookings: [
       {
         id: "sooner",
@@ -80,6 +87,24 @@ test("lists upcoming Bookings by start with Service, customer and Subject produc
       },
     ],
   });
+});
+
+test.each([
+  "Service: Lesson\nCustomer: Jane Doe\nPhone: 1\nNotes: a\nb\nProduct: PRS Custom 24\n\nManage Booking: https://x",
+  "Service: Lesson<br>Customer: Jane Doe<br>Phone: 1<br>Notes: a<br/>Product: PRS Custom 24<br><br>Manage Booking: https://x",
+])("reads Bookings written earlier or edited in Google: %j", async (text) => {
+  const { resource } = await serviceForShop();
+  addEvent(resource.calendarId, "a", "2026-11-10T17:00:00Z", {
+    description: text,
+    attendees: [],
+  });
+  expect((await load()).bookings).toEqual([
+    expect.objectContaining({
+      service: "Lesson",
+      customer: "Jane Doe",
+      product: "PRS Custom 24",
+    }),
+  ]);
 });
 
 test("edits and deletes made directly in Google show up", async () => {
@@ -106,7 +131,52 @@ test("revoked Google returns a reconnect state, not a crash", async () => {
 });
 
 test("a Shop with no Resource has no Bookings", async () => {
-  expect(await load()).toEqual({ disconnected: false, bookings: [] });
+  expect(await load()).toMatchObject({
+    disconnected: false,
+    unavailable: [],
+    bookings: [],
+  });
+});
+
+test("one Resource's calendar failing still lists the others and names it", async () => {
+  const { resource } = await serviceForShop();
+  fakeGoogle.tokens.forEach((grant) =>
+    grant.calendars.push({
+      ...grant.calendars[0],
+      id: "room",
+      summary: "Room",
+    }),
+  );
+  await changeResource(
+    routeArgs(
+      adminRequest("/app/google/calendars", {
+        method: "POST",
+        body: new URLSearchParams({ calendarId: "room" }),
+      }),
+    ),
+  );
+  addEvent(resource.calendarId, "a", "2026-11-10T17:00:00Z");
+  addEvent("room", "b", "2026-11-10T18:00:00Z");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  server.use(
+    http.get(
+      "https://www.googleapis.com/calendar/v3/calendars/room/events",
+      () => new HttpResponse(null, { status: 500 }),
+    ),
+  );
+  const list = await load();
+  expect(list.bookings.map((b: { id: string }) => b.id)).toEqual(["a"]);
+  expect(list).toMatchObject({ disconnected: false, unavailable: ["Room"] });
+
+  fakeGoogle.tokens.clear();
+  fakeGoogle.refreshTokens.clear();
+  expect(await load()).toEqual({ disconnected: true, bookings: [] });
+});
+
+test("the list comes with the shop timezone its times are shown in", async () => {
+  fakeShopify.shop.ianaTimezone = "America/New_York";
+  await serviceForShop();
+  expect((await load()).timeZone).toBe("America/New_York");
 });
 
 const cancel = (calendarId: string, eventId: string) =>
