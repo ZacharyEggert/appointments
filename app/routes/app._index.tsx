@@ -124,7 +124,7 @@ function ResourceForm({
             value={current}
             details={
               resource
-                ? "After a change, Bookings on the old calendar stay in Google Calendar but leave the app's list."
+                ? "After a change, Bookings on the old calendar stay in Google Calendar but leave the app's list, reminders and privacy requests."
                 : undefined
             }
             required
@@ -329,8 +329,9 @@ export default function Index() {
         {removing && (
           <s-paragraph>
             {removing.name} and its Opening hours are deleted. Existing Bookings
-            stay in Google Calendar but leave the app&apos;s Bookings list, and
-            the app no longer includes them in customer privacy requests.
+            stay in Google Calendar but leave the app&apos;s Bookings list. The
+            app no longer sends their reminders, lets customers reschedule them,
+            or includes them in customer privacy requests.
           </s-paragraph>
         )}
         <s-button

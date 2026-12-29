@@ -63,13 +63,26 @@ model Resource {
 }
 
 model ShopSettings {
-  shop                 String @id
-  durationMinutes      Int    @default(30)
-  startIntervalMinutes Int    @default(15)
-  bufferBeforeMinutes  Int    @default(0)
-  bufferAfterMinutes   Int    @default(0)
-  minNoticeMinutes     Int    @default(0)
-  maxAdvanceDays       Int    @default(30)
+  shop                 String  @id
+  durationMinutes      Int     @default(30)
+  startIntervalMinutes Int     @default(15)
+  bufferBeforeMinutes  Int     @default(0)
+  bufferAfterMinutes   Int     @default(0)
+  minNoticeMinutes     Int     @default(0)
+  maxAdvanceDays       Int     @default(30)
+  remindersEnabled     Boolean @default(false)
+  reminderLeadHours    Int     @default(24)
+  reminderReplyTo      String  @default("")
+}
+
+// Claimed before a reminder is sent. No customer details (ADR-0010).
+model ReminderDelivery {
+  shop     String
+  eventId  String
+  startsAt DateTime
+
+  @@id([shop, eventId, startsAt])
+  @@index([startsAt])
 }
 
 model BookingRateLimit {

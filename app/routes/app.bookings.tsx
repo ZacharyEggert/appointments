@@ -7,6 +7,7 @@ import { listResources } from "../resources.server";
 import { cancelBooking } from "../booking.server";
 import {
   GoogleDisconnectedError,
+  isOwnEvent,
   upcomingAppEvents,
 } from "../google-calendar.server";
 
@@ -35,7 +36,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
     );
     const bookings: BookingRow[] = events
       .flat()
-      .filter(({ event }) => event.status !== "cancelled")
+      .filter(
+        ({ event }) =>
+          event.status !== "cancelled" && isOwnEvent(event, session.shop),
+      )
       .map(({ resource, event: e }) => ({
         id: e.id,
         calendarId: resource.calendarId,

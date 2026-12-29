@@ -12,7 +12,8 @@
 - **Opening hours** — weekly hours set in-app per Resource. Availability = Opening hours − GCal busy.
 - **Slot rules** — per-Service (shop defaults): duration, start interval, buffer before/after, min notice, max advance days.
 - **Slot** — a candidate start time satisfying Opening hours, Slot rules, and GCal free/busy.
-- **Manage link** — signed URL in the event description → app-proxy page where Customer can cancel. Reschedule = cancel + rebook (v1).
+- **Manage link** — signed URL in the event description → app-proxy page where Customer can cancel or reschedule. Reschedule = the same Booking moves to another Slot, keeping its length, Manage link and Meet link.
+- **Reminder** — app-sent email to the Customer before a Booking (Shop setting, default off). At most one per Booking start time. See ADR-0010.
 - **Location** — per-Service: `in-person` (times shown in shop tz) or `remote` (customer tz; Google Meet link auto-added, toggle default on).
 - **Service page** — `/pages/services/<handle>` from the renderable Service metaobject. Needs a one-time theme template + booking block set up by the merchant.
 - **Price note** — optional plain text on a Service ("$40, paid in store"). Display only.

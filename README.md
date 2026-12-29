@@ -36,7 +36,7 @@ node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64"))'
 
 Both Google tokens are encrypted with AES-256-GCM. Keep this key with the application's secrets; changing or losing it requires merchants to reconnect. Consent requests offline access with `prompt=consent`, checks all three granted scopes, and uses a ten-minute, single-use state stored in Postgres. Credentials never go to the admin browser. Reconnect updates the Shop's credentials without modifying its Resource.
 
-In the embedded admin, choose **Connect Google**, then **Continue to Google** to authorize in the top-level window. Then add one or more Resources, each backed by its own writable calendar; a calendar backs at most one Resource per Shop. The name defaults to the calendar's. A Resource still used by any Service, draft or published, can't be removed. Removing a Resource, or changing its calendar, leaves existing Bookings in Google Calendar but drops them from the app's Bookings list and from customer privacy requests. Its timezone comes from the selected calendar. Reconnecting a different account preserves the old selection; choose a calendar accessible to that account before using it for Bookings.
+In the embedded admin, choose **Connect Google**, then **Continue to Google** to authorize in the top-level window. Then add one or more Resources, each backed by its own writable calendar; a calendar backs at most one Resource per Shop. The name defaults to the calendar's. A Resource still used by any Service, draft or published, can't be removed. Removing a Resource, or changing its calendar, leaves existing Bookings in Google Calendar but drops them from the app's Bookings list, reminders, rescheduling and customer privacy requests. Its timezone comes from the selected calendar. Reconnecting a different account preserves the old selection; choose a calendar accessible to that account before using it for Bookings.
 
 Use **Opening hours and Slot rules** in the app navigation to save weekly intervals for each Resource and shop defaults. Sunday is day `0`; an omitted day is closed. Split shifts can have multiple non-overlapping intervals. Times use the Resource timezone; `24:00` is allowed only as an interval end. Split overnight hours across two days. New Resources start closed.
 
@@ -45,6 +45,24 @@ Initial Slot rule defaults are 30 minutes duration, 15 minutes start interval, n
 Use **Services** to create drafts, edit, publish/unpublish, or delete offerings. Empty per-Service Slot rules inherit the current shop defaults, including duration; explicit zero buffers/notice remain zero. Blocking and Google Meet default on; location defaults to in-person, and Meet applies to remote Services. Price note is display text only. Each Service is performed by one Resource, chosen in its form; customers don't choose it. A Service whose Resource no longer exists, such as after a reinstall, is flagged **Needs a Resource** until one is chosen. Services are stored only in Shopify's `$app:service` metaobjects. The app finds the definition by type on each Services load/action and creates it if missing, with publishable, renderable, onlineStore (`services`), and public storefront access. Concurrent setup tolerates a type-already-exists response. API definition errors (including a conflicting `services` URL handle) surface in the admin.
 
 Service edits use the Admin API's full-replacement `values` input so clearing overrides restores inheritance ([Shopify reference](https://shopify.dev/docs/api/admin-graphql/latest/input-objects/MetaobjectUpdateInput)). Publish/unpublish changes only the publishable status. Theme template setup and storefront blocks are subsequent work (#4); no production Shopify calls are needed for tests.
+
+## Email reminders
+
+Merchants turn reminders on under **Opening hours and Slot rules**: lead time (1–168 hours, default 24) and a required Reply-To address. ADR-0010 records the design.
+
+| Variable | Purpose |
+| --- | --- |
+| `RESEND_API_KEY` | Resend API key with sending access |
+| `REMINDER_FROM_EMAIL` | Sender, e.g. `Appointments <reminders@example.com>`; its domain must be verified in Resend |
+| `REMINDER_SWEEP_SECRET` | Random secret for the sweep route; every sweep is rejected while it is unset |
+
+Schedule a cron job, every 15 minutes for example. Overlapping runs are safe:
+
+```sh
+curl --fail -X POST -H "Authorization: Bearer $REMINDER_SWEEP_SECRET" https://<app-host>/reminders/sweep
+```
+
+It returns `{ "sent": 1, "failed": 0 }`, still with HTTP 200 when individual Shops or emails fail. Look for `reminder-sweep-failed` (a Shop's Google, Shopify or database step) and `reminder-send-failed` (`rejected` is retried by a later sweep, `unknown` is not) in the logs. Missing Resend variables fail the whole sweep with a 500 before anything is claimed.
 
 ## Tests
 
@@ -157,6 +175,8 @@ Every confirmed Booking's description includes a **Manage Booking** URL in the s
 The bearer token is HMAC-SHA256 signed with `SHOPIFY_API_SECRET`, with a separate Manage-link signing context and constant-time verification. It signs Shop and event ID plus calendar ID, so a later Resource calendar change does not redirect an old link to another calendar. Tokens do not expire; rotating the API secret invalidates existing links. Both viewing and cancelling require Shopify proxy authentication, the installed Shop's session, a token for that Shop, and matching app/Shop event properties. Google text is escaped for HTML and Liquid. Responses are not cached.
 
 `POST /proxy/manage?token=...` deletes the event with `sendUpdates=all`, letting Google notify attendees and restoring availability. Race cleanup still uses `sendUpdates=none`. Missing/deleted/cancelled events show the cancelled state; revisiting or repeating cancellation sends no additional notification. Invalid tokens and foreign events return 403; unsigned proxy requests return 400; Google lookup/deletion failures return 503 without a success page.
+
+The Manage page also reschedules (#32), with server-rendered forms only. `GET /proxy/manage?token=...&date=YYYY-MM-DD` lists available Slots for that local day; `POST /proxy/manage?token=...&intent=reschedule` with `slotStart` moves the same event through the shared `reschedule` operation. Under the Resource lock it checks the Slot, writes an anonymous hold, re-lists overlaps, moves the event with `sendUpdates=all`, and deletes the hold. A taken Slot leaves the Booking unchanged and emails nobody. Reschedule is hidden when the Service is missing or unpublished. Times use the shop timezone, or `customerTimeZone` when the Booking stores one: `POST /proxy/book` accepts an optional IANA `timezone`, kept for remote Services only and ignored when invalid.
 
 Merchants cancel from the admin Bookings list through the same `cancelBooking` operation, after a confirmation step (#31). The action identifies a Booking by calendar ID and event ID, accepts only calendars of the Shop's Resources and events with matching app/Shop properties, and is safe to repeat. A 404 counts as already cancelled only if the calendar itself is still reachable.
 

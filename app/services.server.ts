@@ -64,6 +64,35 @@ export async function storefrontService(
   };
 }
 
+// `service` is null once the Booking's Service is deleted or unpublished.
+export async function bookedService(
+  admin: AdminApiContext,
+  id: string,
+  defaults: SlotRules,
+) {
+  const result = await graphql<{
+    shop: { ianaTimezone: string };
+    metaobjectDefinitionByType: Definition | null;
+    service: Metaobject | null;
+  }>(
+    admin,
+    `query BookedService($id: ID!) {
+    shop { ianaTimezone }
+    metaobjectDefinitionByType(type: "$app:service") { id type }
+    service: metaobject(id: $id) { ${serviceSelection} }
+  }`,
+    { id },
+  );
+  const active =
+    result.service?.type === result.metaobjectDefinitionByType?.type &&
+    result.service?.capabilities.publishable.status === "ACTIVE";
+  return {
+    service:
+      active && result.service ? readService(result.service, defaults) : null,
+    shopTimeZone: result.shop.ianaTimezone,
+  };
+}
+
 export async function listServices(
   admin: AdminApiContext,
   defaults: SlotRules,

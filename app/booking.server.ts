@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { availableSlots } from "./availability";
+import { availableSlots, type Interval } from "./availability";
 import type { OpeningHours } from "./slot-rules";
 import prisma from "./db.server";
 import type { Service } from "./services.server";
@@ -11,6 +11,7 @@ import {
   isOwnEvent,
   overlappingGoogleEvents,
   writeGoogleEvent,
+  type GoogleEvent,
 } from "./google-calendar.server";
 import { emailHash, normalizeEmail } from "./customer-email.server";
 import { manageLink } from "./manage-link.server";
@@ -27,6 +28,28 @@ export interface SubjectProduct {
   title: string;
 }
 
+type Transaction = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+async function lockResource(tx: Transaction, resourceId: string) {
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${resourceId}, 0))::text`;
+}
+
+async function blockedByOthers(
+  shop: string,
+  calendarId: string,
+  from: Date,
+  to: Date,
+  ownIds: string[],
+) {
+  const overlaps = await overlappingGoogleEvents(shop, calendarId, from, to);
+  return overlaps.some(
+    (other) =>
+      !ownIds.includes(other.id) &&
+      other.transparency !== "transparent" &&
+      other.status !== "cancelled",
+  );
+}
+
 export async function book(
   shop: string,
   service: Service,
@@ -35,8 +58,14 @@ export async function book(
   {
     proxyPath,
     customerId,
+    customerTimeZone,
     subject,
-  }: { proxyPath: string; customerId?: string; subject?: SubjectProduct },
+  }: {
+    proxyPath: string;
+    customerId?: string;
+    customerTimeZone?: string;
+    subject?: SubjectProduct;
+  },
 ) {
   const resource = await prisma.resource.findFirst({
     where: { id: service.resourceId, shop },
@@ -45,7 +74,7 @@ export async function book(
   try {
     return await prisma.$transaction(
       async (tx) => {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${resource.id}, 0))::text`;
+        await lockResource(tx, resource.id);
         const end = new Date(
           slotStart.getTime() + service.slotRules.durationMinutes * 60_000,
         );
@@ -100,30 +129,22 @@ export async function book(
               shop,
               serviceId: service.id,
               emailHash: emailHash(customer.email),
+              proxyPath,
               ...(customerId && { customerId }),
-
+              ...(service.location === "remote" &&
+                customerTimeZone && { customerTimeZone }),
               ...(subject && { subjectProductId: subject.id }),
             },
           },
         });
         let confirmed = false;
         try {
-          const overlaps = await overlappingGoogleEvents(
-            shop,
-            resource.calendarId,
-            from,
-            to,
-          );
           if (
-            overlaps.some(
-              (other) =>
-                other.id !== event.id &&
-                other.transparency !== "transparent" &&
-                other.status !== "cancelled",
-            )
-          ) {
+            await blockedByOthers(shop, resource.calendarId, from, to, [
+              event.id,
+            ])
+          )
             return { status: "slot-taken" } as const;
-          }
           await writeGoogleEvent(
             shop,
             resource.calendarId,
@@ -144,6 +165,150 @@ export async function book(
         } finally {
           if (!confirmed)
             await deleteGoogleEvent(shop, resource.calendarId, event.id);
+        }
+      },
+      { timeout: 30_000, maxWait: 30_000 },
+    );
+  } catch {
+    return { status: "unavailable" } as const;
+  }
+}
+
+// Slots a Booking can move to. It keeps its current length and Resource; the
+// Service's other current Slot rules apply.
+export async function rescheduleSlots(
+  shop: string,
+  service: Service,
+  calendarId: string,
+  event: GoogleEvent,
+  from: Date,
+  to: Date,
+): Promise<Interval[]> {
+  const resource = await prisma.resource.findFirst({
+    where: { shop, calendarId },
+  });
+  const own = {
+    start: Date.parse(event.start.dateTime ?? ""),
+    end: Date.parse(event.end.dateTime ?? ""),
+  };
+  // All-day events (edited in Google) have no length to keep.
+  if (!resource || !(own.end > own.start)) return [];
+  const rules = {
+    ...service.slotRules,
+    durationMinutes: (own.end - own.start) / 60_000,
+  };
+  const busy = await googleBusy(
+    shop,
+    calendarId,
+    new Date(from.getTime() - rules.bufferBeforeMinutes * 60_000),
+    new Date(to.getTime() + rules.bufferAfterMinutes * 60_000),
+  );
+  return availableSlots({
+    openingHours: resource.openingHours as unknown as OpeningHours[],
+    timeZone: resource.timeZone,
+    rules,
+    from,
+    to,
+    // ponytail: free/busy merges intervals, so an event overlapping this
+    // Booking's own time is hidden here; reschedule() catches it by listing.
+    busy:
+      event.transparency === "transparent"
+        ? busy
+        : busy.flatMap((interval) => withoutOwnTime(interval, own)),
+    now: new Date(),
+  }).filter((slot) => Date.parse(slot.start) !== own.start);
+}
+
+function withoutOwnTime(
+  busy: Interval,
+  own: { start: number; end: number },
+): Interval[] {
+  const start = Date.parse(busy.start);
+  const end = Date.parse(busy.end);
+  return [
+    { start, end: Math.min(end, own.start) },
+    { start: Math.max(start, own.end), end },
+  ]
+    .filter((part) => part.start < part.end)
+    .map((part) => ({
+      start: new Date(part.start).toISOString(),
+      end: new Date(part.end).toISOString(),
+    }));
+}
+
+// ADR-0006 for an existing Booking: a hold guards the new time, so until the
+// final write the original is untouched and nobody is emailed.
+export async function reschedule(
+  shop: string,
+  service: Service,
+  calendarId: string,
+  eventId: string,
+  slotStart: Date,
+) {
+  const resource = await prisma.resource.findFirst({
+    where: { shop, calendarId },
+  });
+  if (!resource) return { status: "unavailable" } as const;
+  try {
+    return await prisma.$transaction(
+      async (tx) => {
+        await lockResource(tx, resource.id);
+        // Read under the lock: it may have been moved or cancelled meanwhile.
+        const event = await getGoogleEvent(shop, calendarId, eventId);
+        if (!event) return { status: "cancelled" } as const;
+        if (!isOwnEvent(event, shop)) return { status: "unavailable" } as const;
+        const ownStart = Date.parse(event.start.dateTime ?? "");
+        // A repeated submit must not email the customer again.
+        if (ownStart === slotStart.getTime())
+          return { status: "confirmed", event } as const;
+        const slotEnd = new Date(
+          slotStart.getTime() + Date.parse(event.end.dateTime ?? "") - ownStart,
+        );
+        const slots = await rescheduleSlots(
+          shop,
+          service,
+          calendarId,
+          event,
+          slotStart,
+          slotEnd,
+        );
+        if (!slots.some((slot) => slot.start === slotStart.toISOString()))
+          return { status: "slot-taken" } as const;
+        const time = {
+          start: {
+            dateTime: slotStart.toISOString(),
+            timeZone: resource.timeZone,
+          },
+          end: {
+            dateTime: slotEnd.toISOString(),
+            timeZone: resource.timeZone,
+          },
+        };
+        // No app marker: a hold is not a Booking and must never be listed.
+        const hold = await writeGoogleEvent(shop, calendarId, {
+          ...time,
+          summary: "Temporary hold",
+          transparency: event.transparency ?? "opaque",
+        });
+        try {
+          const { bufferBeforeMinutes, bufferAfterMinutes } = service.slotRules;
+          if (
+            await blockedByOthers(
+              shop,
+              calendarId,
+              new Date(slotStart.getTime() - bufferBeforeMinutes * 60_000),
+              new Date(slotEnd.getTime() + bufferAfterMinutes * 60_000),
+              [hold.id, eventId],
+            )
+          )
+            return { status: "slot-taken" } as const;
+          const moved = await writeGoogleEvent(shop, calendarId, time, eventId);
+          return { status: "confirmed", event: moved } as const;
+        } finally {
+          // The outcome is already decided; a failed cleanup must not change it.
+          await deleteGoogleEvent(shop, calendarId, hold.id).catch((error) =>
+            console.error("[google] hold cleanup failed", { shop, error }),
+          );
         }
       },
       { timeout: 30_000, maxWait: 30_000 },

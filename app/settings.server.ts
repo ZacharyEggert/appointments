@@ -4,6 +4,7 @@ import {
   type OpeningHours,
 } from "./slot-rules";
 import prisma from "./db.server";
+import { isEmail } from "./customer-email.server";
 
 export async function shopSlotRules(shop: string) {
   return (
@@ -19,6 +20,39 @@ export async function shopSlotRules(shop: string) {
       },
     })) ?? defaultSlotRules
   );
+}
+
+export async function shopReminders(shop: string) {
+  const settings = await prisma.shopSettings.findUnique({ where: { shop } });
+  return {
+    enabled: settings?.remindersEnabled ?? false,
+    leadHours: settings?.reminderLeadHours ?? 24,
+    replyTo: settings?.reminderReplyTo ?? "",
+  };
+}
+
+function parseReminders(input: unknown) {
+  // Omitted: keep the saved values.
+  if (input === undefined) return {};
+  if (!input || typeof input !== "object") invalid("Invalid reminder settings");
+  const { enabled, leadHours, replyTo } = input as Record<string, unknown>;
+  if (typeof enabled !== "boolean") invalid("Turn reminders on or off");
+  if (
+    typeof leadHours !== "number" ||
+    !Number.isInteger(leadHours) ||
+    leadHours < 1 ||
+    leadHours > 168
+  )
+    invalid("Reminder lead time must be 1 to 168 hours");
+  if (typeof replyTo !== "string") invalid("Provide a Reply-To address");
+  const reminderReplyTo = replyTo.trim();
+  if (reminderReplyTo ? !isEmail(reminderReplyTo) : enabled)
+    invalid("Provide a valid Reply-To address");
+  return {
+    remindersEnabled: enabled,
+    reminderLeadHours: leadHours,
+    reminderReplyTo,
+  };
 }
 
 export function invalid(message: string): never {
@@ -83,5 +117,6 @@ export function parseSettings(value: FormDataEntryValue | null) {
     resourceId: input.resourceId as string | undefined,
     openingHours,
     slotRules,
+    reminders: parseReminders(input.reminders),
   };
 }

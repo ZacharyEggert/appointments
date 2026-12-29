@@ -4,7 +4,8 @@ import { authenticate } from "../shopify.server";
 import { graphql, storefrontService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
 import { book, type SubjectProduct } from "../booking.server";
-import { timestamp } from "../timestamp.server";
+import { isIanaTimeZone, timestamp } from "../timestamp.server";
+import { isEmail } from "../customer-email.server";
 import { bookingRetryAfter } from "../booking-abuse.server";
 
 function text(
@@ -52,8 +53,7 @@ export async function action({ request }: ActionFunctionArgs) {
     phone: text(input, "phone", 100, true),
     notes: text(input, "notes", 4000, true),
   };
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email))
-    invalid("Invalid email");
+  if (!isEmail(customer.email)) invalid("Invalid email");
   const retryAfter = await bookingRetryAfter(
     session.shop,
     request.headers.get("X-Forwarded-For"),
@@ -104,6 +104,10 @@ export async function action({ request }: ActionFunctionArgs) {
   const result = await book(session.shop, service, slotStart, customer, {
     proxyPath,
     customerId,
+    // Display only, so a bad value is ignored rather than refused.
+    customerTimeZone: isIanaTimeZone(input.timezone)
+      ? input.timezone
+      : undefined,
     subject,
   });
   return Response.json(result, {
