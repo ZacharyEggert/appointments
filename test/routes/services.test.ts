@@ -417,6 +417,31 @@ test("a merchant adds, edits, reorders and removes a Service's questions", async
   expect((await save("edit", [], id)).questions).toEqual([]);
 });
 
+test("a merchant saves choice and checkbox questions", async () => {
+  const resource = await resourceForShop();
+  const choice = { ...question("q1", "Which amp?", true), type: "choice" };
+  const agree = { ...question("q2", "I agree", true), type: "checkbox" };
+  const most = Array.from({ length: 20 }, (_, i) => `Option ${i}`);
+  await change("create", {
+    name: "Lesson",
+    resource_id: resource.id,
+    questions: JSON.stringify([
+      { ...choice, options: [" Tube ", "Solid\nstate"] },
+      agree,
+      { ...choice, id: "q3", options: most },
+    ]),
+  });
+  expect((await services()).services[0].questions).toEqual([
+    { ...choice, options: ["Tube", "Solid state"] },
+    agree,
+    { ...choice, id: "q3", options: most },
+  ]);
+});
+
+const choices = (options?: unknown) => [
+  { ...question("q1", "Q"), type: "choice", options },
+];
+
 test("an edit that doesn't mention questions keeps them", async () => {
   const resource = await resourceForShop();
   const fields = { name: "Lesson", resource_id: resource.id };
@@ -441,6 +466,17 @@ test.each([
   ["an unknown type", [{ ...question("q1", "Q"), type: "essay" }]],
   ["a non-boolean required", [{ ...question("q1", "Q"), required: "yes" }]],
   ["an empty entry", [null]],
+  ["no options", choices()],
+  ["options that aren't a list", choices("AB")],
+  ["one option", choices(["A"])],
+  [
+    "a twenty-first option",
+    choices(Array.from({ length: 21 }, (_, i) => `${i}`)),
+  ],
+  ["a blank option", choices(["A", " "])],
+  ["a repeated option", choices(["A", " A "])],
+  ["a long option", choices(["A", "x".repeat(101)])],
+  ["a non-text option", choices(["A", 1])],
 ])(
   "a Service cannot be saved with %s in its questions",
   async (_, questions) => {
