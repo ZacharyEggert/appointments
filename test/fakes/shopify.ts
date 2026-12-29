@@ -19,6 +19,7 @@ interface FakeMetaobject {
 export const fakeShopify = {
   definitions: new Map<string, Definition>(),
   definitionCreates: 0,
+  definitionUpdates: 0,
   services: new Map<string, FakeMetaobject[]>(),
   nextId: 1,
   products: new Map<string, string>(), // gid -> title
@@ -27,6 +28,7 @@ export const fakeShopify = {
   reset() {
     this.definitions.clear();
     this.definitionCreates = 0;
+    this.definitionUpdates = 0;
     this.services.clear();
     this.nextId = 1;
     this.products.clear();
@@ -37,6 +39,18 @@ export const fakeShopify = {
     };
   },
 };
+
+// Shopify's "values" input takes native JSON and serializes it per field.
+const serialize = (value: unknown) =>
+  typeof value === "object" ? JSON.stringify(value) : String(value);
+
+const undefinedField = (shop: string, values: Record<string, unknown> = {}) =>
+  Object.keys(values).find(
+    (key) =>
+      !fakeShopify.definitions
+        .get(shop)
+        ?.fieldDefinitions.some((field) => field.key === key),
+  );
 
 export const shopifyHandlers = [
   http.post("https://:shop/admin/oauth/access_token", () =>
@@ -59,7 +73,7 @@ export const shopifyHandlers = [
           definition: Definition;
           metaobject: {
             type: string;
-            values: Record<string, string | number | boolean>;
+            values: Record<string, unknown>;
             capabilities: FakeMetaobject["capabilities"];
           };
         };
@@ -151,6 +165,27 @@ export const shopifyHandlers = [
           },
         });
       }
+      if (query.includes("mutation UpdateServiceDefinition(")) {
+        fakeShopify.definitionUpdates++;
+        const definition = fakeShopify.definitions.get(shop)!;
+        const operations = variables.definition.fieldDefinitions as unknown as {
+          create: { key: string; type: string };
+        }[];
+        const added = operations.map((operation) => operation.create);
+        const taken = added.some(({ key }) =>
+          definition.fieldDefinitions.some((field) => field.key === key),
+        );
+        if (!taken) definition.fieldDefinitions.push(...added);
+        return HttpResponse.json({
+          data: {
+            metaobjectDefinitionUpdate: {
+              userErrors: taken
+                ? [{ code: "OBJECT_FIELD_TAKEN", message: "Key is in use" }]
+                : [],
+            },
+          },
+        });
+      }
       if (query.includes("query Services")) {
         const objects = fakeShopify.services.get(shop) ?? [];
         const offset = Number(variables?.after ?? 0);
@@ -189,9 +224,19 @@ export const shopifyHandlers = [
               },
             },
           });
+        const unknown = undefinedField(shop, variables.metaobject.values);
+        if (unknown)
+          return HttpResponse.json({
+            data: {
+              metaobjectUpdate: {
+                metaobject: null,
+                userErrors: [{ message: `Undefined field ${unknown}` }],
+              },
+            },
+          });
         if (variables.metaobject.values)
           object.fields = Object.entries(variables.metaobject.values).map(
-            ([key, value]) => ({ key, value: String(value) }),
+            ([key, value]) => ({ key, value: serialize(value) }),
           );
         if (variables.metaobject.capabilities)
           object.capabilities = variables.metaobject.capabilities;
@@ -215,7 +260,8 @@ export const shopifyHandlers = [
       if (query.includes("mutation CreateService(")) {
         if (
           !fakeShopify.definitions.has(shop) ||
-          variables.metaobject.type !== "$app:service"
+          variables.metaobject.type !== "$app:service" ||
+          undefinedField(shop, variables.metaobject.values)
         ) {
           return HttpResponse.json({
             data: {
@@ -237,7 +283,7 @@ export const shopifyHandlers = [
           },
           fields: Object.entries(values).map(([key, value]) => ({
             key,
-            value: String(value),
+            value: serialize(value),
           })),
         };
         const objects = fakeShopify.services.get(shop) ?? [];

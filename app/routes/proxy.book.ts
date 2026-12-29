@@ -4,6 +4,7 @@ import { authenticate } from "../shopify.server";
 import { graphql, storefrontService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
 import { book, type SubjectProduct } from "../booking.server";
+import { answerQuestions } from "../questions";
 import { timestamp } from "../timestamp.server";
 import { bookingRetryAfter } from "../booking-abuse.server";
 
@@ -94,6 +95,8 @@ export async function action({ request }: ActionFunctionArgs) {
     handle,
     await shopSlotRules(session.shop),
   );
+  const answers = answerQuestions(service.questions, input.answers);
+  if (!answers) invalid("Invalid answers");
   const proxyPath =
     new URL(request.url).searchParams.get("path_prefix") ??
     "/apps/appointments";
@@ -105,6 +108,7 @@ export async function action({ request }: ActionFunctionArgs) {
     proxyPath,
     customerId,
     subject,
+    answers,
   });
   return Response.json(result, {
     status:

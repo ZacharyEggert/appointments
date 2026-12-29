@@ -18,6 +18,12 @@ import {
 import prisma from "../db.server";
 import { slotRuleFields } from "../slot-rules";
 import { invalid, shopSlotRules } from "../settings.server";
+import {
+  MAX_LABEL,
+  MAX_QUESTIONS,
+  parseQuestions,
+  type Question,
+} from "../questions";
 import type { Service } from "../services.server";
 import type { SlotRules } from "../slot-rules";
 
@@ -56,7 +62,8 @@ export async function action({ request }: ActionFunctionArgs) {
     invalid("Unknown Service action");
   const definition = await ensureServiceDefinition(admin);
   const id = String(form.get("id") ?? "");
-  if (intent !== "create") await getService(admin, id, definition.type);
+  const current =
+    intent === "create" ? null : await getService(admin, id, definition.type);
   if (intent === "delete") {
     const result = await deleteService(admin, id);
     return Response.json(result, {
@@ -83,7 +90,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const name = String(form.get("name") ?? "").trim();
   if (!name || name.length > 255)
     invalid("Enter a Service name (up to 255 characters)");
-  const values: Record<string, string | number | boolean> = {
+  const values: Record<string, unknown> = {
     name,
     resource_id: resourceId,
   };
@@ -108,6 +115,19 @@ export async function action({ request }: ActionFunctionArgs) {
     if (value !== "true" && value !== "false") invalid(`Invalid ${field}`);
     values[field] = value === "true";
   }
+  // Shopify clears omitted fields, so carry over questions the form didn't send.
+  const questions = parseQuestions(
+    String(
+      form.get("questions") ??
+        current?.fields.find((field) => field.key === "questions")?.value ??
+        "[]",
+    ),
+  );
+  if (!questions)
+    invalid(
+      `Provide up to ${MAX_QUESTIONS} questions, each with a label (up to ${MAX_LABEL} characters)`,
+    );
+  if (questions.length) values.questions = questions;
   const result =
     intent === "create"
       ? await createService(admin, values)
@@ -119,6 +139,98 @@ export async function action({ request }: ActionFunctionArgs) {
 
 const ruleGrid =
   "@container (inline-size > 640px) 1fr 1fr 1fr, @container (inline-size > 400px) 1fr 1fr, 1fr";
+
+function QuestionFields({ initial }: { initial: Question[] }) {
+  const [questions, setQuestions] = useState(initial);
+  const edit = (id: string, change: Partial<Question>) =>
+    setQuestions((all) =>
+      all.map((q) => (q.id === id ? { ...q, ...change } : q)),
+    );
+  const swap = (i: number) =>
+    setQuestions((all) => [
+      ...all.slice(0, i),
+      all[i + 1],
+      all[i],
+      ...all.slice(i + 2),
+    ]);
+  return (
+    <s-stack gap="base">
+      <input type="hidden" name="questions" value={JSON.stringify(questions)} />
+      <s-stack gap="small-200">
+        <s-heading>Questions</s-heading>
+        <s-text color="subdued">
+          Customers answer these when they book. Answers appear in the calendar
+          event.
+        </s-text>
+      </s-stack>
+      {questions.map(({ id, label, required }, i) => (
+        <s-grid
+          key={id}
+          gridTemplateColumns="@container (inline-size > 560px) 1fr auto auto, 1fr"
+          gap="base"
+          alignItems="end"
+        >
+          <s-text-field
+            label={`Question ${i + 1}`}
+            required
+            maxLength={MAX_LABEL}
+            value={label}
+            onInput={(event) => edit(id, { label: event.currentTarget.value })}
+          />
+          <s-checkbox
+            label="Required"
+            accessibilityLabel={`Question ${i + 1} is required`}
+            checked={required}
+            onChange={(event) =>
+              edit(id, { required: event.currentTarget.checked })
+            }
+          />
+          <s-stack direction="inline" gap="small-200">
+            <s-button
+              variant="tertiary"
+              icon="arrow-up"
+              accessibilityLabel={`Move question ${i + 1} up`}
+              disabled={i === 0}
+              onClick={() => swap(i - 1)}
+            />
+            <s-button
+              variant="tertiary"
+              icon="arrow-down"
+              accessibilityLabel={`Move question ${i + 1} down`}
+              disabled={i === questions.length - 1}
+              onClick={() => swap(i)}
+            />
+            <s-button
+              variant="tertiary"
+              icon="delete"
+              accessibilityLabel={`Remove question ${i + 1}`}
+              onClick={() => setQuestions(questions.filter((q) => q.id !== id))}
+            />
+          </s-stack>
+        </s-grid>
+      ))}
+      <s-stack direction="inline">
+        <s-button
+          icon="plus"
+          disabled={questions.length >= MAX_QUESTIONS}
+          onClick={() =>
+            setQuestions([
+              ...questions,
+              {
+                id: crypto.randomUUID(),
+                type: "text",
+                label: "",
+                required: false,
+              },
+            ])
+          }
+        >
+          Add question
+        </s-button>
+      </s-stack>
+    </s-stack>
+  );
+}
 
 function ServiceForm({
   service,
@@ -218,6 +330,7 @@ function ServiceForm({
             ))}
           </s-grid>
         </s-stack>
+        <QuestionFields initial={service?.questions ?? []} />
         {save.data?.userErrors.length ? (
           <s-banner tone="critical" heading="Could not save Service">
             {save.data.userErrors.map((e) => e.message).join("; ")}
