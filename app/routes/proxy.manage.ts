@@ -5,15 +5,8 @@ import {
   getGoogleEvent,
   isOwnEvent,
 } from "../google-calendar.server";
+import { escapeHtml } from "../html.server";
 import { verifyManageToken } from "../manage-link.server";
-
-function escape(value: string) {
-  // Liquid is evaluated by Shopify after this HTML leaves the app.
-  return value.replace(
-    /[&<>"'{}]/g,
-    (character) => `&#${character.charCodeAt(0)};`,
-  );
-}
 
 const cancelledPage =
   "<h1>Booking cancelled</h1><p>To reschedule, return to the Service and book again.</p>";
@@ -62,10 +55,10 @@ async function manage(request: Request, cancel: boolean) {
   const prefix = query.get("path_prefix") ?? "/apps/appointments";
   return liquid(
     `<h1>Manage Booking</h1>
-    <h2>${escape(event.summary ?? "Booking")}</h2>
-    <p>Starts: ${escape(event.start.dateTime ?? event.start.date ?? "")}</p>
-    <p>Ends: ${escape(event.end.dateTime ?? event.end.date ?? "")}</p>
-    <form method="post" action="${escape(prefix)}/manage?token=${escape(token!)}">
+    <h2>${escapeHtml(event.summary ?? "Booking")}</h2>
+    <p>Starts: ${escapeHtml(event.start.dateTime ?? event.start.date ?? "")}</p>
+    <p>Ends: ${escapeHtml(event.end.dateTime ?? event.end.date ?? "")}</p>
+    <form method="post" action="${escapeHtml(prefix)}/manage?token=${escapeHtml(token!)}">
       <button type="submit">Cancel Booking</button>
     </form>`,
     { headers: { "Cache-Control": "no-store" } },

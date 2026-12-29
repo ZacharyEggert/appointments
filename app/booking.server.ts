@@ -98,6 +98,7 @@ export async function book(
               shop,
               serviceId: service.id,
               emailHash: emailHash(customer.email),
+              proxyPath,
               ...(customerId && { customerId }),
 
               ...(subject && { subjectProductId: subject.id }),
