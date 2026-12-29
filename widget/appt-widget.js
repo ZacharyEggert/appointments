@@ -54,22 +54,30 @@
         (item) => item.handle === serviceInput.value,
       );
       questions.replaceChildren(
-        ...(service?.questions || []).map(({ id, label, required }) => {
-          const row = document.createElement("div");
-          row.className = "appt-widget__wide";
-          const caption = document.createElement("label");
-          const input = document.createElement("input");
-          // The Service input's ID is unique per block.
-          input.id = caption.htmlFor = `${serviceInput.id}-${id}`;
-          caption.textContent = label + (required ? "" : " (optional)");
-          input.dataset.question = id;
-          input.maxLength = 255;
-          input.required = required;
-          // The server rejects blank required answers.
-          if (required) input.pattern = ".*\\S.*";
-          row.append(caption, input);
-          return row;
-        }),
+        ...(service?.questions || []).map(
+          ({ id, type, label, required, options }) => {
+            const row = document.createElement("div");
+            row.className = `appt-widget__wide appt-widget__${type}`;
+            const caption = document.createElement("label");
+            const input = document.createElement(options ? "select" : "input");
+            if (options)
+              input.append(
+                new Option("Choose an option", ""),
+                ...options.map((option) => new Option(option, option)),
+              );
+            else input.type = type;
+            // The Service input's ID is unique per block.
+            input.id = caption.htmlFor = `${serviceInput.id}-${id}`;
+            caption.textContent = label + (required ? "" : " (optional)");
+            input.dataset.question = id;
+            input.maxLength = 255;
+            input.required = required;
+            // The server rejects blank required answers.
+            if (required) input.pattern = ".*\\S.*";
+            row.append(caption, input);
+            return row;
+          },
+        ),
       );
     }
 
@@ -188,9 +196,9 @@
         if (bookingPending || !selectedSlot || !form.reportValidity()) return;
         const details = Object.fromEntries(new FormData(form));
         const answers = Object.fromEntries(
-          [...questions.querySelectorAll("input")].map((input) => [
+          [...questions.querySelectorAll("[data-question]")].map((input) => [
             input.dataset.question,
-            input.value,
+            input.type === "checkbox" ? input.checked : input.value,
           ]),
         );
         bookingPending = true;

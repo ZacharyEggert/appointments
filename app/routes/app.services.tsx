@@ -20,7 +20,11 @@ import { slotRuleFields } from "../slot-rules";
 import { invalid, shopSlotRules } from "../settings.server";
 import {
   MAX_LABEL,
+  MAX_OPTION,
+  MAX_OPTIONS,
   MAX_QUESTIONS,
+  MIN_OPTIONS,
+  parseOptions,
   parseQuestions,
   type Question,
 } from "../questions";
@@ -125,7 +129,7 @@ export async function action({ request }: ActionFunctionArgs) {
   );
   if (!questions)
     invalid(
-      `Provide up to ${MAX_QUESTIONS} questions, each with a label (up to ${MAX_LABEL} characters)`,
+      `Provide up to ${MAX_QUESTIONS} questions, each with a label (up to ${MAX_LABEL} characters). ${optionsRule}`,
     );
   if (questions.length) values.questions = questions;
   const result = await withResourcesLock(session.shop, async (tx) => {
@@ -147,6 +151,11 @@ export async function action({ request }: ActionFunctionArgs) {
 const ruleGrid =
   "@container (inline-size > 640px) 1fr 1fr 1fr, @container (inline-size > 400px) 1fr 1fr, 1fr";
 
+const optionsRule = `Choice questions need ${MIN_OPTIONS} to ${MAX_OPTIONS} different options, up to ${MAX_OPTION} characters each.`;
+
+/** Drops blank lines left by typing one option per line. */
+const filled = (options: string[] = []) => options.filter((o) => o.trim());
+
 function QuestionFields({ initial }: { initial: Question[] }) {
   const [questions, setQuestions] = useState(initial);
   const edit = (id: string, change: Partial<Question>) =>
@@ -162,7 +171,13 @@ function QuestionFields({ initial }: { initial: Question[] }) {
     ]);
   return (
     <s-stack gap="base">
-      <input type="hidden" name="questions" value={JSON.stringify(questions)} />
+      <input
+        type="hidden"
+        name="questions"
+        value={JSON.stringify(
+          questions.map((q) => ({ ...q, options: filled(q.options) })),
+        )}
+      />
       <s-stack gap="small-200">
         <s-heading>Questions</s-heading>
         <s-text color="subdued">
@@ -170,51 +185,83 @@ function QuestionFields({ initial }: { initial: Question[] }) {
           event.
         </s-text>
       </s-stack>
-      {questions.map(({ id, label, required }, i) => (
-        <s-grid
-          key={id}
-          gridTemplateColumns="@container (inline-size > 560px) 1fr auto auto, 1fr"
-          gap="base"
-          alignItems="end"
-        >
-          <s-text-field
-            label={`Question ${i + 1}`}
-            required
-            maxLength={MAX_LABEL}
-            value={label}
-            onInput={(event) => edit(id, { label: event.currentTarget.value })}
-          />
-          <s-checkbox
-            label="Required"
-            accessibilityLabel={`Question ${i + 1} is required`}
-            checked={required}
-            onChange={(event) =>
-              edit(id, { required: event.currentTarget.checked })
-            }
-          />
-          <s-stack direction="inline" gap="small-200">
-            <s-button
-              variant="tertiary"
-              icon="arrow-up"
-              accessibilityLabel={`Move question ${i + 1} up`}
-              disabled={i === 0}
-              onClick={() => swap(i - 1)}
+      {questions.map(({ id, type, label, required, options }, i) => (
+        <s-stack key={id} gap="base">
+          <s-grid
+            gridTemplateColumns="@container (inline-size > 560px) 1fr auto auto auto, 1fr"
+            gap="base"
+            alignItems="end"
+          >
+            <s-text-field
+              label={`Question ${i + 1}`}
+              required
+              maxLength={MAX_LABEL}
+              value={label}
+              error={label && !label.trim() ? "Enter a question" : undefined}
+              onInput={(event) =>
+                edit(id, { label: event.currentTarget.value })
+              }
             />
-            <s-button
-              variant="tertiary"
-              icon="arrow-down"
-              accessibilityLabel={`Move question ${i + 1} down`}
-              disabled={i === questions.length - 1}
-              onClick={() => swap(i)}
+            <s-select
+              label={`Question ${i + 1} type`}
+              value={type}
+              onChange={(event) =>
+                edit(id, {
+                  type: event.currentTarget.value as Question["type"],
+                })
+              }
+            >
+              <s-option value="text">Short text</s-option>
+              <s-option value="choice">Pick one</s-option>
+              <s-option value="checkbox">Checkbox</s-option>
+            </s-select>
+            <s-checkbox
+              label={type === "checkbox" ? "Must be ticked" : "Required"}
+              accessibilityLabel={`Question ${i + 1} ${type === "checkbox" ? "must be ticked" : "is required"}`}
+              checked={required}
+              onChange={(event) =>
+                edit(id, { required: event.currentTarget.checked })
+              }
             />
-            <s-button
-              variant="tertiary"
-              icon="delete"
-              accessibilityLabel={`Remove question ${i + 1}`}
-              onClick={() => setQuestions(questions.filter((q) => q.id !== id))}
+            <s-stack direction="inline" gap="small-200">
+              <s-button
+                variant="tertiary"
+                icon="arrow-up"
+                accessibilityLabel={`Move question ${i + 1} up`}
+                disabled={i === 0}
+                onClick={() => swap(i - 1)}
+              />
+              <s-button
+                variant="tertiary"
+                icon="arrow-down"
+                accessibilityLabel={`Move question ${i + 1} down`}
+                disabled={i === questions.length - 1}
+                onClick={() => swap(i)}
+              />
+              <s-button
+                variant="tertiary"
+                icon="delete"
+                accessibilityLabel={`Remove question ${i + 1}`}
+                onClick={() =>
+                  setQuestions(questions.filter((q) => q.id !== id))
+                }
+              />
+            </s-stack>
+          </s-grid>
+          {type === "choice" && (
+            <s-text-area
+              label={`Question ${i + 1} options`}
+              details="One per line."
+              rows={3}
+              required
+              value={(options ?? []).join("\n")}
+              error={parseOptions(filled(options)) ? undefined : optionsRule}
+              onInput={(event) =>
+                edit(id, { options: event.currentTarget.value.split("\n") })
+              }
             />
-          </s-stack>
-        </s-grid>
+          )}
+        </s-stack>
       ))}
       <s-stack direction="inline">
         <s-button
@@ -260,7 +307,16 @@ function ServiceForm({
       ? resources[0].id
       : "";
   return (
-    <save.Form method="post">
+    <save.Form
+      method="post"
+      onSubmit={(event) => {
+        // The field shows the problem; a rejected request would lose the edits.
+        const { questions } = Object.fromEntries(
+          new FormData(event.currentTarget),
+        );
+        if (!parseQuestions(String(questions))) event.preventDefault();
+      }}
+    >
       <input type="hidden" name="intent" value={service ? "edit" : "create"} />
       <input type="hidden" name="id" value={service?.id ?? ""} />
       <s-stack gap="large">

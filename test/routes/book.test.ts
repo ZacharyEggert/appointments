@@ -731,6 +731,57 @@ test.each([
   expect(fakeGoogle.writes).toEqual([]);
 });
 
+const askingAll = (required: boolean) =>
+  serviceForShop({
+    questions: JSON.stringify([
+      {
+        id: "amp",
+        type: "choice",
+        label: "Which amp?",
+        required,
+        options: ["Tube", "Solid state"],
+      },
+      {
+        id: "agree",
+        type: "checkbox",
+        label: "I agree to the terms.",
+        required,
+      },
+    ]),
+  });
+
+test.each([
+  [
+    { amp: "Solid state", agree: true },
+    "• Which amp? Solid state\n• I agree to the terms: Yes",
+  ],
+  [{ amp: "", agree: false }, "• I agree to the terms: No"],
+])(
+  "choice and checkbox answers %j read clearly in the event",
+  async (answers, lines) => {
+    const service = await askingAll(false);
+    expect((await book(service.handle, { answers })).status).toBe(201);
+    expect(fakeGoogle.events[0].description).toContain(
+      `\nNotes: Bring guitar\n\n${lines}\n\nManage Booking: `,
+    );
+  },
+);
+
+test.each([
+  ["an undefined option", { amp: "Digital", agree: true }],
+  ["a non-text option", { amp: ["Tube"], agree: true }],
+  ["no required choice", { amp: "", agree: true }],
+  ["an unticked required checkbox", { amp: "Tube", agree: false }],
+  ["a missing required checkbox", { amp: "Tube" }],
+  ["a non-boolean checkbox", { amp: "Tube", agree: "false" }],
+])("a Booking with %s is rejected without an event", async (_, answers) => {
+  const service = await askingAll(true);
+  await expect(book(service.handle, { answers })).rejects.toMatchObject({
+    status: 400,
+  });
+  expect(fakeGoogle.writes).toEqual([]);
+});
+
 test("a Service without questions rejects answers", async () => {
   const service = await serviceForShop();
   await expect(
