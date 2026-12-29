@@ -4,13 +4,14 @@ import { useEffect, useState } from "react";
 import type { Resource } from "@prisma/client";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
+import { listResources } from "../resources.server";
 import type { CalendarEntry } from "../google-calendar.server";
 import type { loader as appLoader } from "./app";
 
 interface SetupData {
   shop: { name: string; ianaTimezone: string };
   google: { status: string } | null;
-  resource: Resource | null;
+  resources: Resource[];
   serviceDefinition: { id: string; type: string } | null;
   themeEditorUrl: string | null;
   templateSetupUrl: string | null;
@@ -39,10 +40,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     where: { shop: session.shop },
     select: { status: true },
   });
-  const resource = await prisma.resource.findFirst({
-    where: { shop: session.shop },
-    orderBy: { id: "asc" },
-  });
+  const resources = await listResources(session.shop);
   const definition = result.data.metaobjectDefinitionByType;
   const editor = `https://${session.shop}/admin/themes/current/editor`;
   // Apps can't create theme templates, so the merchant creates it first by
@@ -66,14 +64,108 @@ export async function loader({ request }: LoaderFunctionArgs) {
       templateSetupUrl,
       shop: result.data.shop,
       google,
-      resource,
+      resources,
       serviceDefinition: result.data.metaobjectDefinitionByType,
     },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
+function ResourceForm({
+  resource,
+  resources,
+  calendars,
+}: {
+  resource?: Resource;
+  resources: Resource[];
+  calendars: CalendarEntry[];
+}) {
+  const save = useFetcher<{
+    resource?: Resource;
+    error?: string;
+    disconnected?: boolean;
+  }>();
+  const free = calendars.filter(
+    (calendar) =>
+      !resources.some(
+        (r) => r.id !== resource?.id && r.calendarId === calendar.id,
+      ),
+  );
+  const current = free.some((c) => c.id === resource?.calendarId)
+    ? resource?.calendarId
+    : "";
+  const error = save.data?.disconnected
+    ? "Google is disconnected. Reconnect Google, then try again."
+    : save.data?.error;
+  if (!free.length)
+    return (
+      <s-text color="subdued">
+        Every writable calendar already has a Resource. Add a calendar in Google
+        to add another.
+      </s-text>
+    );
+  return (
+    <save.Form method="post" action="/app/google/calendars">
+      <input type="hidden" name="id" value={resource?.id ?? ""} />
+      <s-stack gap="base">
+        <s-grid
+          gridTemplateColumns="@container (inline-size > 480px) 1fr 1fr, 1fr"
+          gap="base"
+        >
+          <s-text-field
+            label="Name"
+            name="name"
+            maxLength={255}
+            placeholder="Calendar name"
+            defaultValue={resource?.name ?? ""}
+          />
+          <s-select
+            label="Calendar"
+            name="calendarId"
+            value={current}
+            details={
+              resource
+                ? "After a change, Bookings on the old calendar stay in Google Calendar but leave the app's list."
+                : undefined
+            }
+            required
+          >
+            <s-option value="">Choose a calendar</s-option>
+            {free.map((calendar) => (
+              <s-option key={calendar.id} value={calendar.id}>
+                {calendar.summaryOverride || calendar.summary}
+              </s-option>
+            ))}
+          </s-select>
+        </s-grid>
+        {error && (
+          <s-banner tone="critical" heading="Could not save Resource">
+            {error}
+          </s-banner>
+        )}
+        <s-stack
+          direction="inline"
+          gap="base"
+          alignItems="center"
+          justifyContent="end"
+        >
+          {save.data?.resource && save.state === "idle" && (
+            <s-text tone="success">Resource saved</s-text>
+          )}
+          <s-button
+            type="submit"
+            variant={resource ? "secondary" : "primary"}
+            loading={save.state !== "idle"}
+          >
+            {resource ? "Save Resource" : "Add Resource"}
+          </s-button>
+        </s-stack>
+      </s-stack>
+    </save.Form>
+  );
+}
+
 export default function Index() {
-  const { shop, google, resource, themeEditorUrl, templateSetupUrl } =
+  const { shop, google, resources, themeEditorUrl, templateSetupUrl } =
     useLoaderData<SetupData>();
   const app = useRouteLoaderData<typeof appLoader>("routes/app");
   const connect = useFetcher<{ authorizationUrl: string }>();
@@ -81,13 +173,9 @@ export default function Index() {
     calendars: CalendarEntry[];
     disconnected?: boolean;
   }>();
-  const selection = useFetcher<{
-    resource?: Resource;
-    disconnected?: boolean;
-  }>();
-  const [calendarId, setCalendarId] = useState(resource?.calendarId ?? "");
-  const disconnected =
-    calendarList.data?.disconnected || selection.data?.disconnected;
+  const removal = useFetcher<{ removed?: true; error?: string }>();
+  const [removing, setRemoving] = useState<Resource>();
+  const disconnected = calendarList.data?.disconnected;
   const googleStatus = disconnected
     ? "disconnected"
     : (app?.googleStatus ?? google?.status);
@@ -152,72 +240,123 @@ export default function Index() {
           )}
         </s-stack>
       </s-section>
-      {googleStatus === "connected" && (
-        <s-section heading="Resource">
+      {(googleStatus === "connected" || resources.length > 0) && (
+        <s-section heading="Resources">
           <s-stack gap="base">
             <s-paragraph color="subdued">
-              The calendar customers book against; its busy times block Slots.
-              In-person times show in the shop timezone ({shop.ianaTimezone}).
+              Staff members, rooms or benches customers book. Each has its own
+              calendar, whose busy times block Slots, and its own{" "}
+              <s-link href="/app/settings">Opening hours</s-link>. In-person
+              times show in the shop timezone ({shop.ianaTimezone}).
             </s-paragraph>
-            {calendarList.data ? (
-              calendarList.data.calendars.length ? (
-                <selection.Form method="post" action="/app/google/calendars">
-                  <s-grid
-                    gridTemplateColumns="@container (inline-size > 480px) 1fr auto, 1fr"
+            {removal.state === "idle" && removal.data?.error && (
+              <s-banner tone="critical" heading="Resource not removed">
+                {removal.data.error}
+              </s-banner>
+            )}
+            {resources.map((resource) => (
+              <s-box
+                key={resource.id}
+                padding="base"
+                borderWidth="base"
+                borderColor="base"
+                borderRadius="base"
+              >
+                <s-stack gap="base">
+                  <s-stack
+                    direction="inline"
                     gap="base"
-                    alignItems="end"
+                    alignItems="center"
+                    justifyContent="space-between"
                   >
-                    <s-select
-                      label="Calendar"
-                      name="calendarId"
-                      value={calendarId}
-                      onChange={(event) =>
-                        setCalendarId(event.currentTarget.value)
-                      }
-                      required
-                    >
-                      <s-option value="">Choose a calendar</s-option>
-                      {calendarList.data.calendars.map((calendar) => (
-                        <s-option key={calendar.id} value={calendar.id}>
-                          {calendar.summaryOverride || calendar.summary}
-                        </s-option>
-                      ))}
-                    </s-select>
+                    <s-stack gap="small-300">
+                      <s-text type="strong">{resource.name}</s-text>
+                      <s-text color="subdued">{resource.timeZone}</s-text>
+                    </s-stack>
                     <s-button
-                      type="submit"
-                      variant="primary"
-                      loading={selection.state !== "idle"}
+                      tone="critical"
+                      variant="tertiary"
+                      accessibilityLabel={`Remove ${resource.name}`}
+                      disabled={removal.state !== "idle"}
+                      commandFor="remove-resource"
+                      command="--show"
+                      onClick={() => setRemoving(resource)}
                     >
-                      Save Resource
+                      Remove
                     </s-button>
-                  </s-grid>
-                </selection.Form>
+                  </s-stack>
+                  {googleStatus === "connected" &&
+                    !!calendarList.data?.calendars.length && (
+                      <ResourceForm
+                        resource={resource}
+                        resources={resources}
+                        calendars={calendarList.data.calendars}
+                      />
+                    )}
+                </s-stack>
+              </s-box>
+            ))}
+            {googleStatus === "connected" &&
+              (calendarList.data ? (
+                calendarList.data.calendars.length ? (
+                  <s-stack gap="base">
+                    <s-heading>Add a Resource</s-heading>
+                    <ResourceForm
+                      // Clear the form once its Resource is in the list.
+                      key={resources.map((r) => r.id).join()}
+                      resources={resources}
+                      calendars={calendarList.data.calendars}
+                    />
+                  </s-stack>
+                ) : (
+                  <s-banner tone="warning" heading="No writable calendars">
+                    Add a calendar in Google, then reconnect.
+                  </s-banner>
+                )
               ) : (
-                <s-banner tone="warning" heading="No writable calendars">
-                  Add a calendar in Google, then reconnect.
-                </s-banner>
-              )
-            ) : (
-              <s-stack direction="inline" gap="small-200" alignItems="center">
-                <s-spinner size="base" accessibilityLabel="Loading calendars" />
-                <s-text color="subdued">Loading calendars…</s-text>
-              </s-stack>
-            )}
-            {selection.data?.resource ? (
-              <s-text tone="success">
-                Resource saved: {selection.data.resource.name} (
-                {selection.data.resource.timeZone})
-              </s-text>
-            ) : (
-              resource && (
-                <s-text color="subdued">
-                  Current: {resource.name} ({resource.timeZone})
-                </s-text>
-              )
-            )}
+                <s-stack direction="inline" gap="small-200" alignItems="center">
+                  <s-spinner
+                    size="base"
+                    accessibilityLabel="Loading calendars"
+                  />
+                  <s-text color="subdued">Loading calendars…</s-text>
+                </s-stack>
+              ))}
           </s-stack>
         </s-section>
       )}
+      <s-modal id="remove-resource" heading="Remove this Resource?">
+        {removing && (
+          <s-paragraph>
+            {removing.name} and its Opening hours are deleted. Existing Bookings
+            stay in Google Calendar but leave the app&apos;s Bookings list, and
+            the app no longer includes them in customer privacy requests.
+          </s-paragraph>
+        )}
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          tone="critical"
+          commandFor="remove-resource"
+          command="--hide"
+          onClick={() => {
+            if (removing)
+              void removal.submit(
+                { intent: "remove", id: removing.id },
+                { method: "post", action: "/app/google/calendars" },
+              );
+          }}
+        >
+          Remove Resource
+        </s-button>
+        <s-button
+          slot="secondary-actions"
+          commandFor="remove-resource"
+          command="--hide"
+        >
+          Keep Resource
+        </s-button>
+      </s-modal>
       {themeEditorUrl && (
         <s-section heading="Service pages">
           <s-stack gap="base">

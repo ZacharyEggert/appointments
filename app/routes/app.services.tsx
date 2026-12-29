@@ -15,11 +15,17 @@ import {
   updateService,
   deleteService,
 } from "../services.server";
-import prisma from "../db.server";
+import { listResources, withResourcesLock } from "../resources.server";
 import { slotRuleFields } from "../slot-rules";
 import { invalid, shopSlotRules } from "../settings.server";
 import type { Service } from "../services.server";
 import type { SlotRules } from "../slot-rules";
+
+interface ResourceChoice {
+  id: string;
+  name: string;
+}
+type ListedService = Service & { resourceMissing: boolean };
 
 interface MutationResult {
   userErrors: { message: string }[];
@@ -29,16 +35,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
   const definition = await ensureServiceDefinition(admin);
   const slotRules = await shopSlotRules(session.shop);
-  const resource = await prisma.resource.findFirst({
-    where: { shop: session.shop },
-    orderBy: { id: "asc" },
-  });
+  const resources = await listResources(session.shop);
   return Response.json(
     {
       definition,
-      resource,
+      resources,
       slotRules,
-      services: await listServices(admin, slotRules),
+      services: (await listServices(admin, slotRules)).map((service) => ({
+        ...service,
+        resourceMissing: !resources.some((r) => r.id === service.resourceId),
+      })),
     },
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -74,12 +80,6 @@ export async function action({ request }: ActionFunctionArgs) {
     });
   }
   const resourceId = String(form.get("resource_id") ?? "");
-  if (
-    !(await prisma.resource.findFirst({
-      where: { id: resourceId, shop: session.shop },
-    }))
-  )
-    invalid("Choose your Resource before creating a Service");
   const name = String(form.get("name") ?? "").trim();
   if (!name || name.length > 255)
     invalid("Enter a Service name (up to 255 characters)");
@@ -108,10 +108,17 @@ export async function action({ request }: ActionFunctionArgs) {
     if (value !== "true" && value !== "false") invalid(`Invalid ${field}`);
     values[field] = value === "true";
   }
-  const result =
-    intent === "create"
-      ? await createService(admin, values)
-      : await updateService(admin, id, { values });
+  const result = await withResourcesLock(session.shop, async (tx) => {
+    if (
+      !(await tx.resource.findFirst({
+        where: { id: resourceId, shop: session.shop },
+      }))
+    )
+      invalid("Choose one of your Resources for this Service");
+    return intent === "create"
+      ? createService(admin, values)
+      : updateService(admin, id, { values });
+  });
   return Response.json(result, {
     status: result.userErrors.length ? 422 : 200,
   });
@@ -122,21 +129,28 @@ const ruleGrid =
 
 function ServiceForm({
   service,
-  resource,
+  resources,
   slotRules,
   onCancel,
 }: {
-  service?: Service;
-  resource: { id: string; name: string };
+  service?: ListedService;
+  resources: ResourceChoice[];
   slotRules: SlotRules;
   onCancel?: () => void;
 }) {
   const save = useFetcher<MutationResult>();
+  // Only preselect when there is nothing to decide.
+  const resourceId = service
+    ? service.resourceMissing
+      ? ""
+      : service.resourceId
+    : resources.length === 1
+      ? resources[0].id
+      : "";
   return (
     <save.Form method="post">
       <input type="hidden" name="intent" value={service ? "edit" : "create"} />
       <input type="hidden" name="id" value={service?.id ?? ""} />
-      <input type="hidden" name="resource_id" value={resource.id} />
       <s-stack gap="large">
         <s-stack gap="base">
           <s-grid
@@ -169,6 +183,20 @@ function ServiceForm({
           <s-heading>Booking</s-heading>
           <s-grid gridTemplateColumns={ruleGrid} gap="base">
             <s-select
+              label="Resource"
+              name="resource_id"
+              value={resourceId}
+              details="Performs this Service. Customers don't choose it."
+              required
+            >
+              <s-option value="">Choose a Resource</s-option>
+              {resources.map(({ id, name }) => (
+                <s-option key={id} value={id}>
+                  {name}
+                </s-option>
+              ))}
+            </s-select>
+            <s-select
               label="Availability"
               name="blocking"
               value={service?.blocking === false ? "false" : "true"}
@@ -199,9 +227,7 @@ function ServiceForm({
         <s-stack gap="base">
           <s-stack gap="small-200">
             <s-heading>Slot rules</s-heading>
-            <s-text color="subdued">
-              Booked on {resource.name}. Empty fields use shop defaults.
-            </s-text>
+            <s-text color="subdued">Empty fields use shop defaults.</s-text>
           </s-stack>
           <s-grid gridTemplateColumns={ruleGrid} gap="base">
             {slotRuleFields.map((rule) => (
@@ -254,15 +280,16 @@ function ServiceForm({
 
 function ServiceEntry({
   service,
-  resource,
+  resources,
   slotRules,
 }: {
-  service: Service;
-  resource: { id: string; name: string } | null;
+  service: ListedService;
+  resources: ResourceChoice[];
   slotRules: SlotRules;
 }) {
   const change = useFetcher<MutationResult>();
   const [editing, setEditing] = useState(false);
+  const resource = resources.find((r) => r.id === service.resourceId);
   const published = service.status === "ACTIVE";
   const act = (intent: string) =>
     void change.submit({ id: service.id, intent }, { method: "post" });
@@ -281,16 +308,33 @@ function ServiceEntry({
               <s-badge tone={published ? "success" : "neutral"}>
                 {published ? "Published" : "Draft"}
               </s-badge>
+              {service.resourceMissing && (
+                <s-badge tone="critical">Needs a Resource</s-badge>
+              )}
             </s-stack>
             <s-text color="subdued">
               {service.slotRules.durationMinutes} min ·{" "}
               {service.location === "remote" ? "Remote" : "In-person"} ·{" "}
               {service.blocking ? "Blocking" : "Non-blocking"}
+              {resource && ` · ${resource.name}`}
               {service.priceNote && ` · ${service.priceNote}`}
             </s-text>
+            {service.resourceMissing && (
+              <s-text tone="critical">
+                Customers can&apos;t book this Service.{" "}
+                {resources.length ? (
+                  "Edit it and choose a Resource."
+                ) : (
+                  <>
+                    <s-link href="/app">Add a Resource</s-link>, then choose it
+                    here.
+                  </>
+                )}
+              </s-text>
+            )}
           </s-stack>
           <s-stack direction="inline" gap="small-200">
-            {resource && !editing && (
+            {resources.length > 0 && !editing && (
               <s-button onClick={() => setEditing(true)}>Edit</s-button>
             )}
             <s-button
@@ -314,7 +358,7 @@ function ServiceEntry({
             {change.data.userErrors.map((e) => e.message).join("; ")}
           </s-banner>
         ) : null}
-        {resource && editing && (
+        {resources.length > 0 && editing && (
           <s-box
             padding="base"
             borderWidth="base"
@@ -323,7 +367,7 @@ function ServiceEntry({
           >
             <ServiceForm
               service={service}
-              resource={resource}
+              resources={resources}
               slotRules={slotRules}
               onCancel={() => setEditing(false)}
             />
@@ -335,10 +379,10 @@ function ServiceEntry({
 }
 
 export default function Services() {
-  const { resource, slotRules, services } = useLoaderData<{
-    resource: { id: string; name: string } | null;
+  const { resources, slotRules, services } = useLoaderData<{
+    resources: ResourceChoice[];
     slotRules: SlotRules;
-    services: Service[];
+    services: ListedService[];
   }>();
   return (
     <s-page heading="Services">
@@ -350,7 +394,7 @@ export default function Services() {
                 {i > 0 && <s-divider />}
                 <ServiceEntry
                   service={service}
-                  resource={resource}
+                  resources={resources}
                   slotRules={slotRules}
                 />
               </Fragment>
@@ -363,11 +407,11 @@ export default function Services() {
         )}
       </s-section>
       <s-section heading="Create a Service">
-        {resource ? (
-          <ServiceForm resource={resource} slotRules={slotRules} />
+        {resources.length ? (
+          <ServiceForm resources={resources} slotRules={slotRules} />
         ) : (
           <s-paragraph>
-            <s-link href="/app">Choose a Resource</s-link> before creating a
+            <s-link href="/app">Add a Resource</s-link> before creating a
             Service.
           </s-paragraph>
         )}

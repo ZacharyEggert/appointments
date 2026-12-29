@@ -4,6 +4,7 @@ import {
   useFetcher,
   useLoaderData,
   useRouteError,
+  useSearchParams,
 } from "react-router";
 import { useState } from "react";
 import type { Resource } from "@prisma/client";
@@ -14,16 +15,20 @@ import {
 } from "../slot-rules";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
+import { listResources } from "../resources.server";
 import { parseSettings, shopSlotRules } from "../settings.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
-  const resource = await prisma.resource.findFirst({
-    where: { shop: session.shop },
-    orderBy: { id: "asc" },
-  });
+  const resources = await listResources(session.shop);
+  const id = new URL(request.url).searchParams.get("resource");
+  const resource = id
+    ? resources.find((r) => r.id === id)
+    : (resources[0] ?? null);
+  if (resource === undefined)
+    throw new Response("Resource not found", { status: 404 });
   return Response.json(
-    { resource, slotRules: await shopSlotRules(session.shop) },
+    { resource, resources, slotRules: await shopSlotRules(session.shop) },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -72,13 +77,21 @@ const weekdays = [
 const clockTime = /^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$/;
 let nextKey = 0;
 
+interface SettingsData {
+  resource:
+    (Omit<Resource, "openingHours"> & { openingHours: OpeningHours[] }) | null;
+  resources: { id: string; name: string }[];
+  slotRules: SlotRules;
+}
+
 export default function Settings() {
-  const { resource, slotRules } = useLoaderData<{
-    resource:
-      | (Omit<Resource, "openingHours"> & { openingHours: OpeningHours[] })
-      | null;
-    slotRules: SlotRules;
-  }>();
+  const data = useLoaderData<SettingsData>();
+  // Remount per Resource so one's hours are never saved to another.
+  return <SettingsForm key={data.resource?.id} {...data} />;
+}
+
+function SettingsForm({ resource, resources, slotRules }: SettingsData) {
+  const [, setSearchParams] = useSearchParams();
   // Field values stay in the DOM (read on submit); state only tracks rows.
   const [hours, setHours] = useState(() =>
     (resource?.openingHours ?? []).map((h) => ({ ...h, key: nextKey++ })),
@@ -126,6 +139,22 @@ export default function Settings() {
           <s-section heading="Weekly Opening hours">
             {resource ? (
               <s-stack gap="base">
+                {resources.length > 1 && (
+                  <s-select
+                    label="Resource"
+                    value={resource.id}
+                    details="Save changes before switching Resource."
+                    onChange={(event) =>
+                      setSearchParams({ resource: event.currentTarget.value })
+                    }
+                  >
+                    {resources.map(({ id, name }) => (
+                      <s-option key={id} value={id}>
+                        {name}
+                      </s-option>
+                    ))}
+                  </s-select>
+                )}
                 <s-paragraph color="subdued">
                   {resource.name} · times in {resource.timeZone}. Days without
                   hours are closed. Split overnight hours at midnight; 24:00
@@ -228,7 +257,7 @@ export default function Settings() {
               </s-stack>
             ) : (
               <s-paragraph>
-                <s-link href="/app">Choose a Resource</s-link> to set Opening
+                <s-link href="/app">Add a Resource</s-link> to set Opening
                 hours.
               </s-paragraph>
             )}
