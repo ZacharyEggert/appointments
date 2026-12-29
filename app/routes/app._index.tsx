@@ -124,7 +124,7 @@ function ResourceForm({
             value={current}
             details={
               resource
-                ? "After a change, Bookings on the old calendar stay in Google Calendar but leave the app's list, reminders and privacy requests."
+                ? "After a change, Bookings on the old calendar stay in Google Calendar but leave the app's list and reminders. Customer privacy requests still cover them."
                 : undefined
             }
             required
@@ -244,8 +244,9 @@ export default function Index() {
         <s-section heading="Resources">
           <s-stack gap="base">
             <s-paragraph color="subdued">
-              Staff members, rooms or benches customers book. Each has its own
-              calendar, whose busy times block Slots, and its own{" "}
+              Staff members, rooms or benches your Services are booked on. You
+              choose one for each Service; customers don&apos;t. Each has its
+              own calendar, whose busy times block Slots, and its own{" "}
               <s-link href="/app/settings">Opening hours</s-link>. In-person
               times show in the shop timezone ({shop.ianaTimezone}).
             </s-paragraph>
@@ -330,8 +331,8 @@ export default function Index() {
           <s-paragraph>
             {removing.name} and its Opening hours are deleted. Existing Bookings
             stay in Google Calendar but leave the app&apos;s Bookings list. The
-            app no longer sends their reminders, lets customers reschedule them,
-            or includes them in customer privacy requests.
+            app no longer sends their reminders or lets customers reschedule
+            them. Customer privacy requests still cover them.
           </s-paragraph>
         )}
         <s-button

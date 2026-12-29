@@ -9,3 +9,4 @@ Details:
 - "Active" = metaobject `publishable` status (no separate flag).
 - Resource reference = Postgres Resource id stored as a text field.
 - Note: Postgres also holds an operational `BookingRateLimit` table (hashed abuse counters); see ADR-0009 addendum.
+- Postgres also holds `PreviousCalendar` (Shop + calendar ID, unique): calendars a Resource was moved off or removed from. It exists for customer privacy requests; see ADR-0008.
