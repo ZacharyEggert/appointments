@@ -54,8 +54,8 @@ test("a valid Manage link shows the current Booking details and a Cancel form", 
   // Intl may use narrow no-break spaces.
   const page = (await response.text()).replace(/\s/g, " ");
   expect(page).toContain("Lesson – Jane Doe");
-  expect(page).toContain("Starts: Monday, November 9, 2026 at 9:00 AM PST");
-  expect(page).toContain("Ends: Monday, November 9, 2026 at 9:30 AM PST");
+  expect(page).toContain("Monday, November 9, 2026");
+  expect(page).toContain("9:00 – 9:30 AM PST");
   expect(page).not.toContain("2026-11-09T17:00");
   expect(page).toContain('method="post"');
   expect(page).toContain("Cancel Booking");
