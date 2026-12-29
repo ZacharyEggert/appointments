@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma, Resource } from "@prisma/client";
 import prisma from "./db.server";
 
 /** Oldest first, so an existing Shop's original Resource stays the default. */
@@ -32,4 +32,15 @@ export async function lockResource(
   resourceId: string,
 ) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${resourceId}, 0))`;
+}
+
+/** Keeps a calendar a Resource is leaving within reach of privacy requests. */
+export async function rememberCalendar(
+  tx: Prisma.TransactionClient,
+  { shop, calendarId }: Resource,
+) {
+  await tx.previousCalendar.createMany({
+    data: { shop, calendarId },
+    skipDuplicates: true,
+  });
 }

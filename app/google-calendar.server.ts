@@ -9,6 +9,13 @@ export class GoogleDisconnectedError extends Error {
   }
 }
 
+/** Google says the calendar is gone, or this account can no longer reach it. */
+export class CalendarGoneError extends Error {
+  constructor() {
+    super("Google calendar is gone");
+  }
+}
+
 async function disconnected(shop: string, refreshToken: string) {
   // A response from an old connection must not disconnect a new consent grant.
   await prisma.googleConnection.updateMany({
@@ -106,6 +113,8 @@ export async function googleEventsByProperty(
       ...(pageToken ? { pageToken } : {}),
     }).toString();
     const response = await googleFetch(shop, url);
+    if (response.status === 404 || response.status === 410)
+      throw new CalendarGoneError();
     if (!response.ok) throw new Error("Google event lookup failed");
     const result = (await response.json()) as {
       items?: GoogleEvent[];
