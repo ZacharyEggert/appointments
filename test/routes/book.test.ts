@@ -196,6 +196,7 @@ test("a guest receives a confirmed Booking with customer context and only a hash
       serviceId: service.id,
       emailHash:
         "8c87b489ce35cf2e2f39f80e282cb2e804932a56a213983eeeb428407d43b52d",
+      proxyPath: "/apps/appointments",
     },
   });
   expect(JSON.stringify(fakeGoogle.events[0].extendedProperties)).not.toContain(

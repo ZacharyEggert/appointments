@@ -210,7 +210,7 @@ test.each(webhooks)(
     await installShop();
     expect(
       await (await setup(routeArgs(adminRequest("/app")))).json(),
-    ).toMatchObject({ google: null, resource: null });
+    ).toMatchObject({ google: null, resources: [] });
     await expect(callback(callbackRequest(pendingState))).rejects.toMatchObject(
       { status: 400 },
     );
@@ -339,7 +339,7 @@ test("uninstall clears Google credentials, Resources, and pending consent before
   await installShop();
 
   const response = await setup(routeArgs(adminRequest("/app")));
-  expect(await response.json()).toMatchObject({ google: null, resource: null });
+  expect(await response.json()).toMatchObject({ google: null, resources: [] });
   await expect(callback(callbackRequest(pendingState))).rejects.toMatchObject({
     status: 400,
   });

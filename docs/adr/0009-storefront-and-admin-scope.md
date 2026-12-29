@@ -14,7 +14,7 @@ Admin (embedded): Google connect (+ reconnect banner), Resource Opening hours, S
 
 Uninstall: revoke Google token, delete shop's Postgres rows, leave GCal events. Shopify deletes app-owned metaobject definitions; entries are retained for a period and reattach on reinstall.
 
-Deferred: paid bookings, approval flow, capacity > 1, multi-Resource UI, branded email, in-app reschedule.
+Deferred: paid bookings, approval flow, capacity > 1, branded email, reschedule from the admin. (Customer reschedule from the Manage link was deferred here and shipped in #32; multi-Resource UI shipped in #38.)
 
 Update (#36): Questions are no longer deferred. Each Service stores up to 5 as JSON in its `questions` field, asked in addition to the fixed form. Older Service definitions gain the field in place when the merchant opens Services.
 

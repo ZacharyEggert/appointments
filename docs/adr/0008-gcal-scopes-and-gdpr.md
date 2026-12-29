@@ -1,6 +1,6 @@
 # 8. Google scopes and GDPR redaction
 
-Status: accepted (2026-11-05)
+Status: accepted (2026-11-05); superseded in part by ADR-0010 ("no background jobs", for the reminder sweep only)
 
 Scopes: `calendar.events`, `calendar.freebusy`, `calendar.calendarlist.readonly`. Believed sensitive, not restricted → Google OAuth verification, no CASA audit. Unverified — confirm in Google Cloud console before submitting for verification. `calendar.events` covers Meet creation via `conferenceData`.
 

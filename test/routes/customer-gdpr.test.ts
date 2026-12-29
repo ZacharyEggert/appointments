@@ -81,6 +81,7 @@ test("redaction finds past Bookings by normalized email hash, scrubs PII, and ke
     customerId: "42",
     customerName: "Jane Doe",
     phone: "555-1234",
+    customerTimeZone: "Europe/Paris",
   });
   const unrelated = [
     booking("other-customer", {

@@ -225,8 +225,14 @@ export const googleHandlers = [
       ),
       body,
     });
-    const { extendedProperties, ...fields } = body;
+    const { extendedProperties, start, end, ...fields } = body as {
+      extendedProperties?: unknown;
+      start?: { dateTime: string };
+      end?: { dateTime: string };
+    };
     Object.assign(event, fields);
+    if (start) event.start = start.dateTime;
+    if (end) event.end = end.dateTime;
     if (extendedProperties) {
       const patch = extendedProperties as {
         private?: Record<string, string | null>;

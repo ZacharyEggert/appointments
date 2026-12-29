@@ -94,12 +94,29 @@ export const shopifyHandlers = [
           },
         });
       }
+      if (query.includes("query BookedService(")) {
+        const definition = fakeShopify.definitions.get(shop);
+        return HttpResponse.json({
+          data: {
+            shop: fakeShopify.shop,
+            metaobjectDefinitionByType: definition
+              ? { ...definition, type: "app--12345--service" }
+              : null,
+            service:
+              fakeShopify.services
+                .get(shop)
+                ?.find((s) => s.id === variables.id) ?? null,
+          },
+        });
+      }
       if (query.includes("query SubjectProduct")) {
         const title = fakeShopify.products.get(variables.id);
         return HttpResponse.json({
           data: { product: title ? { id: variables.id, title } : null },
         });
       }
+      if (query.includes("query ReminderShop"))
+        return HttpResponse.json({ data: { shop: fakeShopify.shop } });
       if (query.includes("query ShopSetup")) {
         return HttpResponse.json({
           data: {
