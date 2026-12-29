@@ -49,7 +49,15 @@ export async function getGoogleEvent(
   eventId: string,
 ): Promise<GoogleEvent | null> {
   const response = await googleFetch(shop, eventsUrl(calendarId, eventId));
-  if (response.status === 404 || response.status === 410) return null;
+  if (response.status === 410) return null;
+  if (response.status === 404) {
+    // Google also answers 404 when this account can't reach the calendar.
+    const calendar = await googleFetch(
+      shop,
+      `${eventsUrl(calendarId)}?maxResults=1`,
+    );
+    if (calendar.ok) return null;
+  }
   if (!response.ok) throw new Error("Google event lookup failed");
   const event = (await response.json()) as GoogleEvent;
   return event.status === "cancelled" ? null : event;

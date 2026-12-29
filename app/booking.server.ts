@@ -6,7 +6,9 @@ import type { Service } from "./services.server";
 import {
   APP_MARKER,
   deleteGoogleEvent,
+  getGoogleEvent,
   googleBusy,
+  isOwnEvent,
   overlappingGoogleEvents,
   writeGoogleEvent,
 } from "./google-calendar.server";
@@ -150,4 +152,17 @@ export async function book(
   } catch {
     return { status: "unavailable" } as const;
   }
+}
+
+/** Repeatable. Returns false for an event this app didn't create for this Shop. */
+export async function cancelBooking(
+  shop: string,
+  calendarId: string,
+  eventId: string,
+) {
+  const event = await getGoogleEvent(shop, calendarId, eventId);
+  if (!event) return true;
+  if (!isOwnEvent(event, shop)) return false;
+  await deleteGoogleEvent(shop, calendarId, eventId, "all");
+  return true;
 }

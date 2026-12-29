@@ -3,3 +3,4 @@ build
 public/build
 */*.yml
 .shopify
+extensions/booking/assets/appt-widget.js
