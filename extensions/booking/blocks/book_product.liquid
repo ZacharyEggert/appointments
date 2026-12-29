@@ -1,5 +1,5 @@
 {%- if product.available -%}
-{%- render 'appt-widget', block: block, heading: block.settings.heading, services: block.settings.services, product: product -%}
+{%- render 'appt-widget', block: block, heading: block.settings.heading, services: block.settings.services, product: product, drawer: true -%}
 {%- endif -%}
 
 {% schema %}
@@ -17,8 +17,9 @@
     {
       "type": "text",
       "id": "heading",
-      "label": "Heading",
-      "default": "Book for this product"
+      "label": "Drawer label",
+      "default": "Book for this product",
+      "info": "Customers select this to open the booking form."
     },
     {
       "type": "text",
