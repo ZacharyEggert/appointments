@@ -9,6 +9,7 @@
     const dateInput = root.querySelector("[data-appt-date]");
     const description = root.querySelector("[data-appt-description]");
     const price = root.querySelector("[data-appt-price]");
+    const name = root.querySelector("[data-appt-name]");
     const zone = root.querySelector("[data-appt-timezone]");
     const status = root.querySelector("[data-appt-status]");
     const slots = root.querySelector("[data-appt-slots]");
@@ -103,8 +104,9 @@
         .join(" · ");
       price.hidden = !price.textContent;
       if (!service || !dateInput.value) {
-        status.textContent =
-          "Choose a Service and a date to see available times.";
+        status.textContent = service
+          ? "Choose a date to see available times."
+          : "Choose a Service and a date to see available times.";
         return;
       }
       const selectedDate = dateInput.value;
@@ -281,9 +283,14 @@
         for (const service of services)
           serviceInput.add(new Option(service.name, service.handle));
         serviceInput.disabled = !services.length;
-        if (root.dataset.fixed && services.length === 1) {
+        // Nothing to choose: name the only Service instead of listing it.
+        if (services.length === 1) {
           serviceInput.value = services[0].handle;
-          serviceInput.disabled = true;
+          serviceInput.parentElement.hidden = true;
+          if (name) {
+            name.textContent = services[0].name;
+            name.hidden = false;
+          }
         }
         askQuestions();
         if (serviceInput.value) return loadSlots();
@@ -307,10 +314,17 @@
       "appointments-widget",
       class extends HTMLElement {
         connectedCallback() {
-          this.cleanup = mount(this);
+          const start = () => {
+            if (this.isConnected) this.cleanup ??= mount(this);
+          };
+          // In a closed drawer, request nothing until it is opened.
+          const drawer = this.closest("details:not([open])");
+          if (drawer) drawer.addEventListener("toggle", start, { once: true });
+          else start();
         }
         disconnectedCallback() {
           this.cleanup?.();
+          this.cleanup = undefined;
         }
       },
     );

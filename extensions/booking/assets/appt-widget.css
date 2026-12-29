@@ -1,3 +1,39 @@
+/* Collapsed drawer around the product-page widget. */
+.appt-drawer {
+  border-block: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.appt-drawer > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.appt-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+
+.appt-drawer > summary::after {
+  content: "+";
+  font-size: 1.5em;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.appt-drawer[open] > summary::after {
+  content: "\2212";
+}
+
+.appt-drawer > summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
 /* Block settings set --appt-*; unset accent colors fall back to the theme. */
 .appt-widget {
   --appt-gap: 16px;
@@ -9,6 +45,12 @@
   padding: calc(var(--appt-gap) * 2) 16px;
   color: inherit;
   font: inherit;
+}
+
+/* Lines up with the drawer label and the rest of the product column. */
+.appt-drawer > .appt-widget {
+  max-width: none;
+  padding: 8px 0 24px;
 }
 
 .appt-widget p,
@@ -42,6 +84,11 @@
 .appt-widget h2 {
   font-size: clamp(1.5rem, 4vw, 2rem);
   line-height: 1.2;
+}
+
+.appt-widget__name {
+  font-weight: 600;
+  font-size: 1.125em;
 }
 
 .appt-widget__meta {

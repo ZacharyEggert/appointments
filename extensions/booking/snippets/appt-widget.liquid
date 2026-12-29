@@ -1,5 +1,6 @@
 {%- comment -%}
-  Shared booking widget markup. Params: block, heading, services, fixed, product.
+  Shared booking widget markup. Params: block, heading, services, fixed, product, drawer.
+  drawer: collapsed by default, with the heading as its label.
   Style settings become CSS custom properties; unset ones fall back to the theme.
 {%- endcomment -%}
 {%- liquid
@@ -15,6 +16,10 @@
     echo '--appt-gap:' | append: s.gap | append: 'px;'
   endcapture
 -%}
+{%- if drawer %}
+<details class="appt-drawer">
+  <summary>{{ heading | default: 'Book for this product' | escape }}</summary>
+{%- endif %}
 <appointments-widget
   class="appt-widget"
   style="{{ style | strip | escape }}"
@@ -22,11 +27,15 @@
   data-customer-email="{{ customer.email | escape }}"
   data-proxy="{{ s.proxy_path | default: '/apps/appointments' | escape }}"
   data-services="{{ services | escape }}"
-  {%- if fixed %} data-fixed="true"{% endif -%}
   {%- if product %} data-product-id="{{ product.id }}" data-product-title="{{ product.title | escape }}"{% endif %}
 >
   <div class="appt-widget__head">
+    {%- unless drawer %}
     <h2>{{ heading | escape }}</h2>
+    {%- endunless %}
+    {%- unless fixed %}
+    <p data-appt-name class="appt-widget__name" hidden></p>
+    {%- endunless %}
     <p data-appt-price class="appt-widget__meta" hidden></p>
     <p data-appt-description hidden></p>
   </div>
@@ -80,3 +89,6 @@
   </form>
   <noscript>{{ 'booking.javascript_required' | t }}</noscript>
 </appointments-widget>
+{%- if drawer %}
+</details>
+{%- endif %}
