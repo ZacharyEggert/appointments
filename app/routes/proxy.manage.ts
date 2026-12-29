@@ -1,6 +1,10 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { cancelBooking, reschedule, rescheduleSlots } from "../booking.server";
+import {
+  cancelBooking,
+  reschedule,
+  rescheduleSlotsOn,
+} from "../booking.server";
 import {
   getGoogleEvent,
   isOwnEvent,
@@ -10,9 +14,8 @@ import { escapeHtml } from "../html.server";
 import { verifyManageToken } from "../manage-link.server";
 import { bookedService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
-import { timestamp } from "../timestamp.server";
+import { isLocalDate, localDate, timestamp } from "../timestamp.server";
 
-const DAY = 86_400_000;
 const noStore = { headers: { "Cache-Control": "no-store" } };
 
 function unavailable(): never {
@@ -33,16 +36,6 @@ function readableTime(time: GoogleEvent["start"], timeZone: string) {
     minute: "2-digit",
     timeZoneName: "short",
   }).format(new Date(time.dateTime));
-}
-
-// YYYY-MM-DD, as date inputs use.
-function localDate(time: number, timeZone: string) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(time);
 }
 
 const cancelledPage =
@@ -115,11 +108,7 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
       date = localDate(slotStart.getTime(), timeZone);
     }
   }
-  if (
-    date &&
-    (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)))
-  )
-    invalid("Choose a valid date");
+  if (date && !isLocalDate(date)) invalid("Choose a valid date");
 
   const prefix = query.get("path_prefix") ?? "/apps/appointments";
   const manageUrl = `${escapeHtml(prefix)}/manage`;
@@ -127,20 +116,14 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
   if (service && event.start.dateTime) {
     let times = "";
     if (date) {
-      // Cover the local day in every IANA zone, plus the end of its last Slot.
-      const day = Date.parse(`${date}T00:00:00Z`);
-      const length =
-        Date.parse(event.end.dateTime ?? "") - Date.parse(event.start.dateTime);
-      const slots = (
-        await rescheduleSlots(
-          shop,
-          service,
-          calendarId,
-          event,
-          new Date(day - DAY),
-          new Date(day + 2 * DAY + length),
-        ).catch(unavailable)
-      ).filter((slot) => localDate(Date.parse(slot.start), timeZone) === date);
+      const slots = await rescheduleSlotsOn(
+        shop,
+        service,
+        calendarId,
+        event,
+        date,
+        timeZone,
+      ).catch(unavailable);
       times = slots.length
         ? `<form method="post" action="${manageUrl}?token=${escapeHtml(token!)}&#38;intent=reschedule">
       <fieldset>

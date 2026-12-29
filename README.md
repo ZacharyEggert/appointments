@@ -180,6 +180,8 @@ The Manage page also reschedules (#32), with server-rendered forms only. `GET /p
 
 Merchants cancel from the admin Bookings list through the same `cancelBooking` operation, after a confirmation step (#31). The action identifies a Booking by calendar ID and event ID, accepts only calendars of the Shop's Resources and events with matching app/Shop properties, and is safe to repeat. A 404 counts as already cancelled only if the calendar itself is still reachable.
 
+Merchants reschedule from the same list through the shared `reschedule` operation (#33). The action takes `intent=slots` (optional `date`, default the Booking's own day) to list Slots in the shop timezone, and `intent=reschedule` with `slotStart` to move. A taken Slot returns 409 with that day's remaining Slots; a missing or unpublished Service returns 409 with the reason.
+
 Verified at the existing route/MSW/Postgres seam with `TEST_DATABASE_URL=postgresql://zachary@localhost:5432/appointments_test_9 pnpm test` and `pnpm typecheck`. No dependencies or migrations added. Manual dev-store checks remain unperformed: follow the invite's Manage link through the live Shopify proxy (including a custom path), check the theme-rendered details/form, cancel, and verify Google's cancellation email and the reopened Slot.
 
 ## Booking abuse protection (#16)

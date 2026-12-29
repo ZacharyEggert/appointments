@@ -10,6 +10,22 @@ export function isIanaTimeZone(value: unknown): value is string {
   }
 }
 
+// YYYY-MM-DD, as date inputs use.
+export function localDate(time: number, timeZone: string) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(time);
+}
+
+export function isLocalDate(value: string) {
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+  );
+}
+
 export function timestamp(value: string | null) {
   if (
     !value ||

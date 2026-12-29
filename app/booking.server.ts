@@ -16,6 +16,7 @@ import {
 } from "./google-calendar.server";
 import { emailHash, normalizeEmail } from "./customer-email.server";
 import { manageLink } from "./manage-link.server";
+import { localDate } from "./timestamp.server";
 
 export interface Guest {
   name: string;
@@ -218,7 +219,7 @@ export async function book(
 
 // Slots a Booking can move to. It keeps its current length and Resource; the
 // Service's other current Slot rules apply.
-export async function rescheduleSlots(
+async function rescheduleSlots(
   shop: string,
   service: Service,
   calendarId: string,
@@ -259,6 +260,35 @@ export async function rescheduleSlots(
         : busy.flatMap((interval) => withoutOwnTime(interval, own)),
     now: new Date(),
   }).filter((slot) => Date.parse(slot.start) !== own.start);
+}
+
+const DAY = 86_400_000;
+
+/** Reschedule Slots starting on one YYYY-MM-DD day in the display timezone. */
+export async function rescheduleSlotsOn(
+  shop: string,
+  service: Service,
+  calendarId: string,
+  event: GoogleEvent,
+  date: string,
+  timeZone: string,
+) {
+  // Cover the local day in every IANA zone, plus the end of its last Slot.
+  const day = Date.parse(`${date}T00:00:00Z`);
+  const length =
+    Date.parse(event.end.dateTime ?? "") -
+    Date.parse(event.start.dateTime ?? "");
+  const slots = await rescheduleSlots(
+    shop,
+    service,
+    calendarId,
+    event,
+    new Date(day - DAY),
+    new Date(day + 2 * DAY + length),
+  );
+  return slots.filter(
+    (slot) => localDate(Date.parse(slot.start), timeZone) === date,
+  );
 }
 
 function withoutOwnTime(
