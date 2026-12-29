@@ -304,9 +304,10 @@ export async function reschedule(
           const moved = await writeGoogleEvent(shop, calendarId, time, eventId);
           return { status: "confirmed", event: moved } as const;
         } finally {
-          // The outcome is already decided; a failed cleanup must not change
-          // it. googleFetch logs the failure.
-          await deleteGoogleEvent(shop, calendarId, hold.id).catch(() => {});
+          // The outcome is already decided; a failed cleanup must not change it.
+          await deleteGoogleEvent(shop, calendarId, hold.id).catch((error) =>
+            console.error("[google] hold cleanup failed", { shop, error }),
+          );
         }
       },
       { timeout: 30_000, maxWait: 30_000 },
@@ -314,4 +315,17 @@ export async function reschedule(
   } catch {
     return { status: "unavailable" } as const;
   }
+}
+
+/** Repeatable. Returns false for an event this app didn't create for this Shop. */
+export async function cancelBooking(
+  shop: string,
+  calendarId: string,
+  eventId: string,
+) {
+  const event = await getGoogleEvent(shop, calendarId, eventId);
+  if (!event) return true;
+  if (!isOwnEvent(event, shop)) return false;
+  await deleteGoogleEvent(shop, calendarId, eventId, "all");
+  return true;
 }

@@ -1,8 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { reschedule, rescheduleSlots } from "../booking.server";
+import { cancelBooking, reschedule, rescheduleSlots } from "../booking.server";
 import {
-  deleteGoogleEvent,
   getGoogleEvent,
   isOwnEvent,
   type GoogleEvent,
@@ -83,18 +82,17 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
   if (query.getAll("token").length !== 1)
     throw new Response("Invalid Manage link", { status: 403 });
   const { calendarId, eventId } = verifyManageToken(token, shop);
+  if (operation === "cancel") {
+    if (!(await cancelBooking(shop, calendarId, eventId).catch(unavailable)))
+      throw new Response("Invalid Manage link", { status: 403 });
+    return liquid(cancelledPage, noStore);
+  }
   let event = await getGoogleEvent(shop, calendarId, eventId).catch(
     unavailable,
   );
   if (!event) return liquid(cancelledPage, noStore);
   if (!isOwnEvent(event, shop))
     throw new Response("Invalid Manage link", { status: 403 });
-  if (operation === "cancel") {
-    await deleteGoogleEvent(shop, calendarId, eventId, "all").catch(
-      unavailable,
-    );
-    return liquid(cancelledPage, noStore);
-  }
 
   const properties = event.extendedProperties?.private;
   const { service, shopTimeZone } = await bookedService(
