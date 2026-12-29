@@ -14,7 +14,11 @@ import {
 } from "../slot-rules";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
-import { parseSettings, shopSlotRules } from "../settings.server";
+import {
+  parseSettings,
+  shopReminders,
+  shopSlotRules,
+} from "../settings.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
@@ -23,7 +27,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
     orderBy: { id: "asc" },
   });
   return Response.json(
-    { resource, slotRules: await shopSlotRules(session.shop) },
+    {
+      resource,
+      slotRules: await shopSlotRules(session.shop),
+      reminders: await shopReminders(session.shop),
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -53,8 +61,12 @@ export async function action({ request }: ActionFunctionArgs) {
       : []),
     prisma.shopSettings.upsert({
       where: { shop: session.shop },
-      create: { shop: session.shop, ...settings.slotRules },
-      update: settings.slotRules,
+      create: {
+        shop: session.shop,
+        ...settings.slotRules,
+        ...settings.reminders,
+      },
+      update: { ...settings.slotRules, ...settings.reminders },
     }),
   ]);
   return Response.json({ saved: true });
@@ -73,11 +85,12 @@ const clockTime = /^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$/;
 let nextKey = 0;
 
 export default function Settings() {
-  const { resource, slotRules } = useLoaderData<{
+  const { resource, slotRules, reminders } = useLoaderData<{
     resource:
       | (Omit<Resource, "openingHours"> & { openingHours: OpeningHours[] })
       | null;
     slotRules: SlotRules;
+    reminders: { enabled: boolean; leadHours: number; replyTo: string };
   }>();
   // Field values stay in the DOM (read on submit); state only tracks rows.
   const [hours, setHours] = useState(() =>
@@ -102,6 +115,10 @@ export default function Settings() {
               found[`end-${key}`] = "Must be after opening";
             return { dayOfWeek, start, end };
           });
+          const remindersEnabled = form.has("remindersEnabled");
+          const replyTo = String(form.get("reminderReplyTo") ?? "").trim();
+          if (remindersEnabled && !replyTo)
+            found.reminderReplyTo = "Required when reminders are on";
           setErrors(found);
           if (Object.keys(found).length) return;
           const rules = Object.fromEntries(
@@ -116,6 +133,11 @@ export default function Settings() {
                 resourceId: resource?.id,
                 openingHours,
                 slotRules: rules,
+                reminders: {
+                  enabled: remindersEnabled,
+                  leadHours: Number(form.get("reminderLeadHours")),
+                  replyTo,
+                },
               }),
             },
             { method: "post" },
@@ -255,6 +277,32 @@ export default function Settings() {
                   />
                 ))}
               </s-grid>
+            </s-stack>
+          </s-section>
+          <s-section heading="Email reminders">
+            <s-stack gap="base">
+              <s-checkbox
+                label="Email customers a reminder before their Booking"
+                details="Bookings made inside the lead time get no reminder."
+                name="remindersEnabled"
+                defaultChecked={reminders.enabled}
+              />
+              <s-number-field
+                label="Lead time (hours)"
+                name="reminderLeadHours"
+                min={1}
+                max={168}
+                step={1}
+                required
+                defaultValue={String(reminders.leadHours)}
+              />
+              <s-email-field
+                label="Reply-To address"
+                details="Customer replies go here. Required when reminders are on."
+                name="reminderReplyTo"
+                defaultValue={reminders.replyTo}
+                error={errors.reminderReplyTo}
+              />
             </s-stack>
           </s-section>
           <s-stack

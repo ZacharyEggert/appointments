@@ -46,6 +46,24 @@ Use **Services** to create drafts, edit, publish/unpublish, or delete offerings.
 
 Service edits use the Admin API's full-replacement `values` input so clearing overrides restores inheritance ([Shopify reference](https://shopify.dev/docs/api/admin-graphql/latest/input-objects/MetaobjectUpdateInput)). Publish/unpublish changes only the publishable status. Theme template setup and storefront blocks are subsequent work (#4); no production Shopify calls are needed for tests.
 
+## Email reminders
+
+Merchants turn reminders on under **Opening hours and Slot rules**: lead time (1–168 hours, default 24) and a required Reply-To address. ADR-0010 records the design.
+
+| Variable | Purpose |
+| --- | --- |
+| `RESEND_API_KEY` | Resend API key with sending access |
+| `REMINDER_FROM_EMAIL` | Sender, e.g. `Appointments <reminders@example.com>`; its domain must be verified in Resend |
+| `REMINDER_SWEEP_SECRET` | Random secret for the sweep route; every sweep is rejected while it is unset |
+
+Schedule a cron job, every 15 minutes for example. Overlapping runs are safe:
+
+```sh
+curl --fail -X POST -H "Authorization: Bearer $REMINDER_SWEEP_SECRET" https://<app-host>/reminders/sweep
+```
+
+It returns `{ "sent": 1, "failed": 0 }`, still with HTTP 200 when individual Shops or emails fail. Look for `reminder-sweep-failed` (a Shop's Google, Shopify or database step) and `reminder-send-failed` (`rejected` is retried by a later sweep, `unknown` is not) in the logs. Missing Resend variables fail the whole sweep with a 500 before anything is claimed.
+
 ## Tests
 
 ```sh

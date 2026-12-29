@@ -3,8 +3,13 @@ import { beforeEach, afterEach, afterAll } from "vitest";
 import prisma from "../app/db.server";
 import { fakeShopify, shopifyHandlers } from "./fakes/shopify";
 import { fakeGoogle, googleHandlers } from "./fakes/google";
+import { fakeResend, resendHandlers } from "./fakes/resend";
 
-export const server = setupServer(...shopifyHandlers, ...googleHandlers);
+export const server = setupServer(
+  ...shopifyHandlers,
+  ...googleHandlers,
+  ...resendHandlers,
+);
 // The Shopify adapter captures fetch at import time, before beforeAll runs.
 server.listen({ onUnhandledFrame: "error" });
 
@@ -20,6 +25,7 @@ beforeEach(async () => {
   }
   fakeShopify.reset();
   fakeGoogle.reset();
+  fakeResend.reset();
 });
 afterEach(() => server.resetHandlers());
 afterAll(async () => {

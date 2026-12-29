@@ -25,6 +25,7 @@ export default function Privacy() {
           Google OAuth tokens for the one Google account the merchant connects. Tokens are encrypted at rest.
         </li>
         <li>The ID and time zone of the Google calendar the merchant selects, Opening hours, and default Slot rules.</li>
+        <li>Email reminder settings: whether they are on, how long before a Booking to send them, and the Reply-To address.</li>
       </ul>
       <p>
         Service definitions (name, duration, Price note, etc.) are stored in the merchant's own Shopify store as
@@ -45,11 +46,19 @@ export default function Privacy() {
         their email address. These expire after 15 minutes.
       </p>
 
+      <p>
+        If the merchant turns on email reminders, we email each customer once before their Booking. To do this we
+        read the customer&apos;s email address, the Service, the time, and any Google Meet link from the calendar event
+        when the reminder is due, and pass them to our email provider with the merchant&apos;s store name and Reply-To
+        address and the customer&apos;s Manage link. We keep only a record that a reminder was attempted: the store
+        domain, the calendar event ID, and the Booking&apos;s start time. It contains no customer details.
+      </p>
+
       <h2>Google user data</h2>
       <p>The App requests these Google Calendar permissions from the merchant:</p>
       <ul>
         <li><code>calendar.freebusy</code>: read busy/free times so only open Slots are offered. Event details are not read.</li>
-        <li><code>calendar.events</code>: create, update, read, and delete the Booking events the App makes, and list them in the admin Bookings page.</li>
+        <li><code>calendar.events</code>: create, update, read, and delete the Booking events the App makes, list them in the admin Bookings page, and send email reminders for them if the merchant turns reminders on.</li>
         <li><code>calendar.calendarlist.readonly</code>: list the merchant's calendars so they can choose one.</li>
       </ul>
       <p>
@@ -69,6 +78,10 @@ export default function Privacy() {
       <ul>
         <li><strong>Google</strong>: Booking events are stored in the merchant's Google Calendar, and Google sends calendar invitations and cancellation emails to customers.</li>
         <li><strong>Shopify</strong>: the App runs inside Shopify and reads products and the merchant's Service metaobjects.</li>
+        <li>
+          <strong>Resend</strong>: our email provider, which sends reminder emails on our behalf when a merchant
+          turns reminders on. It receives the customer&apos;s email address and the reminder&apos;s contents.
+        </li>
         <li><strong>Railway</strong>: our hosting and database provider, which processes data on our behalf.</li>
       </ul>
       <p>We do not sell personal data or share it with anyone else, except where required by law.</p>
@@ -84,6 +97,10 @@ export default function Privacy() {
           matching Booking events (name, contact details, notes, attendee entry, and stored identifiers) while
           keeping the time blocked on the calendar. If the merchant has disconnected Google or uninstalled the
           App, we can no longer reach those events; the merchant can delete them directly in Google Calendar.
+        </li>
+        <li>
+          Records of attempted reminders are deleted about a day after the Booking&apos;s start time, or when the
+          merchant uninstalls the App.
         </li>
         <li>Merchants can disconnect Google at any time from their Google Account permissions page.</li>
       </ul>
