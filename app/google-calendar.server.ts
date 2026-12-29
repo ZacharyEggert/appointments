@@ -29,6 +29,7 @@ export interface GoogleEvent {
   start: { dateTime?: string; date?: string };
   end: { dateTime?: string; date?: string };
   summary?: string;
+  hangoutLink?: string;
 }
 
 export const APP_MARKER = "appointments";
@@ -153,6 +154,7 @@ export async function upcomingAppEvents(
   shop: string,
   calendarId: string,
   from: Date,
+  to?: Date,
 ) {
   const events: GoogleEvent[] = [];
   let pageToken: string | undefined;
@@ -160,6 +162,7 @@ export async function upcomingAppEvents(
     const url = new URL(eventsUrl(calendarId));
     url.search = new URLSearchParams([
       ["timeMin", from.toISOString()],
+      ...(to ? [["timeMax", to.toISOString()]] : []),
       ["singleEvents", "true"],
       ["orderBy", "startTime"],
       ["showDeleted", "false"],

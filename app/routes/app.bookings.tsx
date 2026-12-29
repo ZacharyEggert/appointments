@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { useFetcher, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
+import { listResources } from "../resources.server";
 import {
   cancelBooking,
   reschedule,
@@ -26,6 +27,7 @@ interface BookingRow {
   id: string;
   calendarId: string;
   start: string;
+  resource: string;
   service: string;
   customer: string;
   product: string | null;
@@ -34,24 +36,27 @@ interface BookingRow {
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
   const headers = { "Cache-Control": "no-store" };
-  const resource = await prisma.resource.findFirst({
-    where: { shop: session.shop },
-    orderBy: { id: "asc" },
-  });
-  if (!resource)
-    return Response.json({ disconnected: false, bookings: [] }, { headers });
+  const resources = await listResources(session.shop);
+  const now = new Date();
   try {
-    const events = await upcomingAppEvents(
-      session.shop,
-      resource.calendarId,
-      new Date(),
+    const events = await Promise.all(
+      resources.map(async (resource) =>
+        (await upcomingAppEvents(session.shop, resource.calendarId, now)).map(
+          (event) => ({ resource, event }),
+        ),
+      ),
     );
     const bookings: BookingRow[] = events
-      .filter((e) => e.status !== "cancelled")
-      .map((e) => ({
+      .flat()
+      .filter(
+        ({ event }) =>
+          event.status !== "cancelled" && isOwnEvent(event, session.shop),
+      )
+      .map(({ resource, event: e }) => ({
         id: e.id,
         calendarId: resource.calendarId,
         start: e.start.dateTime ?? e.start.date ?? "",
+        resource: resource.name,
         service: /^Service: (.*)$/m.exec(e.description ?? "")?.[1] ?? "",
         customer:
           e.attendees?.[0]?.displayName ??
@@ -59,7 +64,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
           "",
         // Subject product title lives in the description (see booking.server.ts)
         product: /^Product: (.*)$/m.exec(e.description ?? "")?.[1] ?? null,
-      }));
+      }))
+      // Parse: Google's offsets can differ between calendars.
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
     return Response.json({ disconnected: false, bookings }, { headers });
   } catch (error) {
     if (!(error instanceof GoogleDisconnectedError)) throw error;
@@ -89,7 +96,8 @@ export async function action({ request }: ActionFunctionArgs) {
   const resource = await prisma.resource.findFirst({
     where: { shop, calendarId },
   });
-  if (!resource) return fail("This Booking isn't on your Resource.", 403);
+  if (!resource)
+    return fail("This Booking isn't on one of your Resources.", 403);
   const foreign = "This event isn't a Booking made by this app.";
   try {
     if (intent === "cancel")
@@ -256,15 +264,17 @@ export default function Bookings() {
             <s-table-header-row>
               <s-table-header>Time</s-table-header>
               <s-table-header>Service</s-table-header>
+              <s-table-header>Resource</s-table-header>
               <s-table-header>Customer</s-table-header>
               <s-table-header>Product</s-table-header>
               <s-table-header>Actions</s-table-header>
             </s-table-header-row>
             <s-table-body>
               {bookings.map((b) => (
-                <s-table-row key={b.id}>
+                <s-table-row key={`${b.calendarId} ${b.id}`}>
                   <s-table-cell>{formatStart(b.start)}</s-table-cell>
                   <s-table-cell>{b.service}</s-table-cell>
+                  <s-table-cell>{b.resource}</s-table-cell>
                   <s-table-cell>{b.customer || "—"}</s-table-cell>
                   <s-table-cell>{b.product ?? "—"}</s-table-cell>
                   <s-table-cell>

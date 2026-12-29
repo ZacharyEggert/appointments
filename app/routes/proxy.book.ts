@@ -5,6 +5,7 @@ import { graphql, storefrontService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
 import { book, type SubjectProduct } from "../booking.server";
 import { isIanaTimeZone, timestamp } from "../timestamp.server";
+import { isEmail } from "../customer-email.server";
 import { bookingRetryAfter } from "../booking-abuse.server";
 
 function text(
@@ -52,8 +53,7 @@ export async function action({ request }: ActionFunctionArgs) {
     phone: text(input, "phone", 100, true),
     notes: text(input, "notes", 4000, true),
   };
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email))
-    invalid("Invalid email");
+  if (!isEmail(customer.email)) invalid("Invalid email");
   const retryAfter = await bookingRetryAfter(
     session.shop,
     request.headers.get("X-Forwarded-For"),

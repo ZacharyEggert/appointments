@@ -69,12 +69,15 @@ export function routeArgs(request: Request): LoaderFunctionArgs {
   };
 }
 
-export async function resourceForShop() {
+export async function resourceForShop(shop = SHOP) {
   const response = await connect(
-    routeArgs(adminRequest("/app/google/connect", { method: "POST" })),
+    routeArgs(adminRequest("/app/google/connect", { method: "POST" }, shop)),
   );
   const { authorizationUrl } = await response.json();
-  fakeGoogle.grant();
+  fakeGoogle.grant(
+    "google_code",
+    shop === SHOP ? {} : { refreshToken: `refresh_${shop}` },
+  );
   const state = new URL(authorizationUrl).searchParams.get("state")!;
   await callback(
     routeArgs(
@@ -85,10 +88,14 @@ export async function resourceForShop() {
   );
   const selected = await selectCalendar(
     routeArgs(
-      adminRequest("/app/google/calendars", {
-        method: "POST",
-        body: new URLSearchParams({ calendarId: "merchant@example.com" }),
-      }),
+      adminRequest(
+        "/app/google/calendars",
+        {
+          method: "POST",
+          body: new URLSearchParams({ calendarId: "merchant@example.com" }),
+        },
+        shop,
+      ),
     ),
   );
   return (await selected.json()).resource;

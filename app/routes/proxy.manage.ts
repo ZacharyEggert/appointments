@@ -10,18 +10,11 @@ import {
   isOwnEvent,
   type GoogleEvent,
 } from "../google-calendar.server";
+import { escapeHtml } from "../html.server";
 import { verifyManageToken } from "../manage-link.server";
 import { bookedService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
 import { isLocalDate, localDate, timestamp } from "../timestamp.server";
-
-function escape(value: string) {
-  // Liquid is evaluated by Shopify after this HTML leaves the app.
-  return value.replace(
-    /[&<>"'{}]/g,
-    (character) => `&#${character.charCodeAt(0)};`,
-  );
-}
 
 const noStore = { headers: { "Cache-Control": "no-store" } };
 
@@ -118,7 +111,7 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
   if (date && !isLocalDate(date)) invalid("Choose a valid date");
 
   const prefix = query.get("path_prefix") ?? "/apps/appointments";
-  const manageUrl = `${escape(prefix)}/manage`;
+  const manageUrl = `${escapeHtml(prefix)}/manage`;
   let rescheduleForms = "";
   if (service && event.start.dateTime) {
     let times = "";
@@ -132,13 +125,13 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
         timeZone,
       ).catch(unavailable);
       times = slots.length
-        ? `<form method="post" action="${manageUrl}?token=${escape(token!)}&#38;intent=reschedule">
+        ? `<form method="post" action="${manageUrl}?token=${escapeHtml(token!)}&#38;intent=reschedule">
       <fieldset>
         <legend>Available times</legend>
         ${slots
           .map(
             (slot) =>
-              `<label><input type="radio" name="slotStart" value="${slot.start}" required> ${escape(readableTime({ dateTime: slot.start }, timeZone))}</label><br>`,
+              `<label><input type="radio" name="slotStart" value="${slot.start}" required> ${escapeHtml(readableTime({ dateTime: slot.start }, timeZone))}</label><br>`,
           )
           .join("\n        ")}
       </fieldset>
@@ -148,7 +141,7 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
     }
     rescheduleForms = `<h2>Reschedule</h2>
     <form method="get" action="${manageUrl}">
-      <input type="hidden" name="token" value="${escape(token!)}">
+      <input type="hidden" name="token" value="${escapeHtml(token!)}">
       <label>Date <input type="date" name="date" value="${date ?? ""}" min="${localDate(Date.now(), timeZone)}" required></label>
       <button type="submit">Show times</button>
     </form>
@@ -157,11 +150,11 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
   return liquid(
     `<h1>Manage Booking</h1>
     ${message && `<p role="status">${message}</p>`}
-    <h2>${escape(event.summary ?? "Booking")}</h2>
-    <p>Starts: ${escape(readableTime(event.start, timeZone))}</p>
-    <p>Ends: ${escape(readableTime(event.end, timeZone))}</p>
+    <h2>${escapeHtml(event.summary ?? "Booking")}</h2>
+    <p>Starts: ${escapeHtml(readableTime(event.start, timeZone))}</p>
+    <p>Ends: ${escapeHtml(readableTime(event.end, timeZone))}</p>
     ${rescheduleForms}
-    <form method="post" action="${manageUrl}?token=${escape(token!)}">
+    <form method="post" action="${manageUrl}?token=${escapeHtml(token!)}">
       <button type="submit">Cancel Booking</button>
     </form>`,
     noStore,

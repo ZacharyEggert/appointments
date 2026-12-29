@@ -114,3 +114,43 @@ test("invalid Slot rules and malformed settings return actionable validation err
     ),
   ).rejects.toMatchObject({ status: 400 });
 });
+
+const loadReminders = async () =>
+  (await (await loader(routeArgs(adminRequest("/app/settings")))).json())
+    .reminders;
+
+test("reminders are off by default with a 24 hour lead time", async () => {
+  expect(await loadReminders()).toEqual({
+    enabled: false,
+    leadHours: 24,
+    replyTo: "",
+  });
+});
+
+test("a merchant turns reminders on, and saves without reminder fields keep them", async () => {
+  const reminders = {
+    enabled: true,
+    leadHours: 48,
+    replyTo: "shop@example.com",
+  };
+  await save({ slotRules: defaults, reminders });
+  expect(await loadReminders()).toEqual(reminders);
+  await save({ slotRules: defaults });
+  expect(await loadReminders()).toEqual(reminders);
+});
+
+test.each([
+  null,
+  { enabled: "yes", leadHours: 24, replyTo: "shop@example.com" },
+  { enabled: true, leadHours: 0, replyTo: "shop@example.com" },
+  { enabled: true, leadHours: 1.5, replyTo: "shop@example.com" },
+  { enabled: true, leadHours: 169, replyTo: "shop@example.com" },
+  { enabled: true, leadHours: 24, replyTo: "" },
+  { enabled: true, leadHours: 24, replyTo: "not an email" },
+  { enabled: false, leadHours: 24, replyTo: "not an email" },
+])("invalid reminder settings are rejected: %j", async (reminders) => {
+  await expect(save({ slotRules: defaults, reminders })).rejects.toMatchObject({
+    status: 400,
+  });
+  expect(await loadReminders()).toMatchObject({ enabled: false });
+});
