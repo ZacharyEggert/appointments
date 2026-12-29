@@ -13,6 +13,7 @@ import {
   reschedule,
   rescheduleSlotsOn,
 } from "../booking.server";
+import { parseBookingDescription } from "../booking-description.server";
 import { bookedService } from "../services.server";
 import { shopSlotRules } from "../settings.server";
 import { isLocalDate, localDate } from "../timestamp.server";
@@ -52,19 +53,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
         ({ event }) =>
           event.status !== "cancelled" && isOwnEvent(event, session.shop),
       )
-      .map(({ resource, event: e }) => ({
-        id: e.id,
-        calendarId: resource.calendarId,
-        start: e.start.dateTime ?? e.start.date ?? "",
-        resource: resource.name,
-        service: /^Service: (.*)$/m.exec(e.description ?? "")?.[1] ?? "",
-        customer:
-          e.attendees?.[0]?.displayName ??
-          /^Customer: (.*)$/m.exec(e.description ?? "")?.[1] ??
-          "",
-        // Subject product title lives in the description (see booking.server.ts)
-        product: /^Product: (.*)$/m.exec(e.description ?? "")?.[1] ?? null,
-      }))
+      .map(({ resource, event: e }) => {
+        const details = parseBookingDescription(e.description);
+        return {
+          id: e.id,
+          calendarId: resource.calendarId,
+          start: e.start.dateTime ?? e.start.date ?? "",
+          resource: resource.name,
+          service: details.service,
+          customer: e.attendees?.[0]?.displayName ?? details.customer,
+          product: details.product || null,
+        };
+      })
       // Parse: Google's offsets can differ between calendars.
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
     return Response.json({ disconnected: false, bookings }, { headers });

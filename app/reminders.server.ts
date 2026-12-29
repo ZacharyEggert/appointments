@@ -1,4 +1,5 @@
 import prisma from "./db.server";
+import { parseBookingDescription } from "./booking-description.server";
 import { emailHash } from "./customer-email.server";
 import {
   getGoogleEvent,
@@ -146,9 +147,8 @@ function reminder(
   start: Date,
 ) {
   const properties = event.extendedProperties?.private;
-  // Google's editor turns line breaks into <br>.
   const service =
-    /^Service: (.+?)(?:<br|$)/m.exec(event.description ?? "")?.[1] ?? "Booking";
+    parseBookingDescription(event.description).service || "Booking";
   let time;
   try {
     // Only remote Bookings have a customer timezone.

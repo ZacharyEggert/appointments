@@ -82,6 +82,24 @@ test("lists upcoming Bookings by start with Service, customer and Subject produc
   });
 });
 
+test.each([
+  "Service: Lesson\nCustomer: Jane Doe\nPhone: 1\nNotes: a\nb\nProduct: PRS Custom 24\n\nManage Booking: https://x",
+  "Service: Lesson<br>Customer: Jane Doe<br>Phone: 1<br>Notes: a<br/>Product: PRS Custom 24<br><br>Manage Booking: https://x",
+])("reads Bookings written earlier or edited in Google: %j", async (text) => {
+  const { resource } = await serviceForShop();
+  addEvent(resource.calendarId, "a", "2026-11-10T17:00:00Z", {
+    description: text,
+    attendees: [],
+  });
+  expect((await load()).bookings).toEqual([
+    expect.objectContaining({
+      service: "Lesson",
+      customer: "Jane Doe",
+      product: "PRS Custom 24",
+    }),
+  ]);
+});
+
 test("edits and deletes made directly in Google show up", async () => {
   const { resource } = await serviceForShop();
   addEvent(resource.calendarId, "a", "2026-11-10T17:00:00Z");

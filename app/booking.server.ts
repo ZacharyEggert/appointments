@@ -3,6 +3,7 @@ import type { Resource } from "@prisma/client";
 import { availableSlots, type Interval } from "./availability";
 import type { OpeningHours } from "./slot-rules";
 import prisma from "./db.server";
+import { bookingDescription } from "./booking-description.server";
 import type { Answers } from "./questions";
 import type { Service } from "./services.server";
 import {
@@ -30,40 +31,6 @@ export interface Guest {
 export interface SubjectProduct {
   id: string;
   title: string;
-}
-
-// Google's reported limit on an event description, in characters.
-const MAX_DESCRIPTION = 8192;
-
-function cut(text: string, max: number) {
-  if (text.length <= max) return text;
-  if (max < 1) return "";
-  // Never end on half of a surrogate pair.
-  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
-}
-
-/** Shortens notes first, then everything else, so that `footer` always fits. */
-function bookingDescription(
-  service: Service,
-  customer: Guest,
-  answers: Answers,
-  subject?: SubjectProduct,
-  footer = "",
-) {
-  // The Bookings list reads "Service:", "Customer:" and "Product:" at the start
-  // of a line, so each answer is one line starting with a bullet.
-  const asked = answers
-    .map(
-      ({ label, answer }) =>
-        `\n• ${label}${/[?:]$/.test(label) ? "" : ":"} ${answer}`,
-    )
-    .join("");
-  const details = (notes: string) =>
-    `Service: ${service.name}\nCustomer: ${customer.name}\nPhone: ${customer.phone}\nNotes: ${notes}${subject ? `\nProduct: ${subject.title}` : ""}${asked && `\n${asked}`}`;
-  const room = MAX_DESCRIPTION - footer.length;
-  const { notes } = customer;
-  const excess = Math.max(0, details(notes).length - room);
-  return cut(details(cut(notes, notes.length - excess)), room) + footer;
 }
 
 const LOCK_WAIT = { timeout: 30_000, maxWait: 30_000 };
@@ -124,6 +91,12 @@ export async function book(
     where: { id: service.resourceId, shop },
   });
   if (!found) return { status: "unavailable" } as const;
+  const details = {
+    service: service.name,
+    customer,
+    answers,
+    product: subject?.title,
+  };
   try {
     return await withLockedResource(found, async (resource) => {
       const end = new Date(
@@ -162,7 +135,7 @@ export async function book(
           : {}),
         summary: `${service.name} – ${customer.name}`,
         transparency: service.blocking ? "opaque" : "transparent",
-        description: bookingDescription(service, customer, answers, subject),
+        description: bookingDescription(details),
         start: {
           dateTime: slotStart.toISOString(),
           timeZone: resource.timeZone,
@@ -198,10 +171,7 @@ export async function book(
           resource.calendarId,
           {
             description: bookingDescription(
-              service,
-              customer,
-              answers,
-              subject,
+              details,
               `\n\nManage Booking: ${manageLink(shop, resource.calendarId, event.id, proxyPath)}`,
             ),
             attendees: [
