@@ -13,6 +13,7 @@ import {
   type SlotRules,
   type OpeningHours,
 } from "../slot-rules";
+import { reminderLeadHours } from "../reminder-lead";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { listResources } from "../resources.server";
@@ -325,8 +326,8 @@ function SettingsForm({
               <s-number-field
                 label="Lead time (hours)"
                 name="reminderLeadHours"
-                min={1}
-                max={168}
+                min={reminderLeadHours.min}
+                max={reminderLeadHours.max}
                 step={1}
                 required
                 defaultValue={String(reminders.leadHours)}

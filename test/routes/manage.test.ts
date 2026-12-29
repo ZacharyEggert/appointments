@@ -121,7 +121,7 @@ test("Cancel notifies attendees through Google and makes the Slot available for 
   expect(response.status).toBe(200);
   const page = await response.text();
   expect(page).toContain("Booking cancelled");
-  expect(page).toContain("book again");
+  expect(page).toContain("make a new Booking");
   expect(fakeGoogle.writes.filter((w) => w.method === "DELETE")).toEqual([
     expect.objectContaining({ sendUpdates: "all" }),
   ]);

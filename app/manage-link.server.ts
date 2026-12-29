@@ -1,5 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+/** Where Shopify serves the app proxy unless the merchant changed the path. */
+export const DEFAULT_PROXY_PATH = "/apps/appointments";
+
 function signature(payload: string) {
   const secret = process.env.SHOPIFY_API_SECRET;
   if (!secret) throw new Error("Missing SHOPIFY_API_SECRET");

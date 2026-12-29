@@ -1,4 +1,5 @@
 import prisma from "./db.server";
+import { loadShopInfo, type ShopInfo } from "./admin-graphql.server";
 import { parseBookingDescription } from "./booking-description.server";
 import { emailHash } from "./customer-email.server";
 import {
@@ -8,9 +9,9 @@ import {
   type GoogleEvent,
 } from "./google-calendar.server";
 import { escapeHtml } from "./html.server";
-import { manageLink } from "./manage-link.server";
-import { graphql } from "./services.server";
+import { DEFAULT_PROXY_PATH, manageLink } from "./manage-link.server";
 import { unauthenticated } from "./shopify.server";
+import { displayTime } from "./timestamp.server";
 
 const HOUR = 3_600_000;
 
@@ -24,11 +25,6 @@ interface Email {
   replyTo: string;
   subject: string;
   html: string;
-}
-
-interface ShopInfo {
-  name: string;
-  ianaTimezone: string;
 }
 
 export async function sweepReminders() {
@@ -62,7 +58,9 @@ export async function sweepReminders() {
           calendarId,
           reminderLeadHours * HOUR,
         )) {
-          const shopInfo = (info ??= await loadShopInfo(shop));
+          const shopInfo = (info ??= await loadShopInfo(
+            (await unauthenticated.admin(shop)).admin,
+          ));
           const outcome = await remind(
             shop,
             calendarId,
@@ -117,28 +115,6 @@ function customerEmail(event: GoogleEvent) {
   )?.email;
 }
 
-async function loadShopInfo(shop: string) {
-  const { admin } = await unauthenticated.admin(shop);
-  const result = await graphql<{ shop: ShopInfo }>(
-    admin,
-    "query ReminderShop { shop { name ianaTimezone } }",
-  );
-  return result.shop;
-}
-
-function displayTime(start: Date, timeZone: string) {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  }).format(start);
-}
-
 function reminder(
   shop: string,
   info: ShopInfo,
@@ -163,7 +139,7 @@ function reminder(
     shop,
     calendarId,
     event.id,
-    properties?.proxyPath || "/apps/appointments",
+    properties?.proxyPath || DEFAULT_PROXY_PATH,
   );
   const meet = event.hangoutLink;
   return {

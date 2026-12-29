@@ -3,6 +3,7 @@ import {
   slotRuleFields,
   type OpeningHours,
 } from "./slot-rules";
+import { reminderLeadHours } from "./reminder-lead";
 import prisma from "./db.server";
 import { isEmail } from "./customer-email.server";
 
@@ -40,10 +41,12 @@ function parseReminders(input: unknown) {
   if (
     typeof leadHours !== "number" ||
     !Number.isInteger(leadHours) ||
-    leadHours < 1 ||
-    leadHours > 168
+    leadHours < reminderLeadHours.min ||
+    leadHours > reminderLeadHours.max
   )
-    invalid("Reminder lead time must be 1 to 168 hours");
+    invalid(
+      `Reminder lead time must be ${reminderLeadHours.min} to ${reminderLeadHours.max} hours`,
+    );
   if (typeof replyTo !== "string") invalid("Provide a Reply-To address");
   const reminderReplyTo = replyTo.trim();
   if (reminderReplyTo ? !isEmail(reminderReplyTo) : enabled)
