@@ -411,7 +411,11 @@ test("redaction and data requests find a Booking made by a logged-in customer vi
   vi.setSystemTime(new Date("2026-11-09T16:00:00Z"));
   try {
     await installShop();
-    const service = await serviceForShop();
+    const service = await serviceForShop({
+      questions: JSON.stringify([
+        { id: "q1", type: "text", label: "Which guitar?", required: true },
+      ]),
+    });
     const response = await bookAction(
       routeArgs(
         new Request(
@@ -424,12 +428,14 @@ test("redaction and data requests find a Booking made by a logged-in customer vi
               slotStart: "2026-11-09T17:00:00Z",
               name: "Jane Doe",
               email: "jane@example.com",
+              answers: { q1: "Late father's Strat" },
             }),
           },
         ),
       ),
     );
     expect(response.status).toBe(201);
+    expect(fakeGoogle.events[0].description).toContain("Late father's Strat");
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     await dataRequest(
       routeArgs(
@@ -450,6 +456,7 @@ test("redaction and data requests find a Booking made by a logged-in customer vi
       ).status,
     ).toBe(200);
     expect(fakeGoogle.events[0].summary).toBe("Redacted booking");
+    expect(JSON.stringify(fakeGoogle.events[0])).not.toContain("Strat");
   } finally {
     vi.useRealTimers();
   }

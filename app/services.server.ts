@@ -1,5 +1,6 @@
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import { slotRuleFields, type SlotRules } from "./slot-rules";
+import { parseQuestions } from "./questions";
 
 interface Metaobject {
   id: string;
@@ -29,6 +30,7 @@ export function readService(object: Metaobject, defaults: SlotRules) {
     meetEnabled: fields.meet_enabled !== "false",
     priceNote: fields.price_note ?? "",
     slotRules,
+    questions: parseQuestions(fields.questions ?? "[]") ?? [],
     fields,
   };
 }
@@ -124,7 +126,7 @@ export async function listServices(
 
 export async function createService(
   admin: AdminApiContext,
-  values: Record<string, string | number | boolean>,
+  values: Record<string, unknown>,
 ) {
   const { metaobjectCreate } = await graphql<{
     metaobjectCreate: {
@@ -166,7 +168,7 @@ export async function updateService(
   admin: AdminApiContext,
   id: string,
   metaobject: {
-    values?: Record<string, string | number | boolean>;
+    values?: Record<string, unknown>;
     capabilities?: { publishable: { status: "ACTIVE" | "DRAFT" } };
   },
 ) {
@@ -229,21 +231,73 @@ export async function graphql<T>(
   return result.data;
 }
 
-export async function ensureServiceDefinition(admin: AdminApiContext) {
-  const lookup = () =>
-    graphql<{ metaobjectDefinitionByType: Definition | null }>(
-      admin,
-      `
-        query ServiceDefinition {
-          metaobjectDefinitionByType(type: "$app:service") {
-            id
-            type
+const questionsField = { key: "questions", name: "Questions", type: "json" };
+
+async function serviceDefinition(admin: AdminApiContext) {
+  const { metaobjectDefinitionByType } = await graphql<{
+    metaobjectDefinitionByType:
+      (Definition & { fieldDefinitions: { key: string }[] }) | null;
+  }>(
+    admin,
+    `
+      query ServiceDefinition {
+        metaobjectDefinitionByType(type: "$app:service") {
+          id
+          type
+          fieldDefinitions {
+            key
           }
         }
-      `,
-    );
-  const { metaobjectDefinitionByType } = await lookup();
-  if (metaobjectDefinitionByType) return metaobjectDefinitionByType;
+      }
+    `,
+  );
+  return metaobjectDefinitionByType;
+}
+
+/** Adds the questions field to definitions created before it existed. */
+async function upgradedServiceDefinition(admin: AdminApiContext) {
+  const hasQuestions = (
+    definition: Awaited<ReturnType<typeof serviceDefinition>>,
+  ) =>
+    definition?.fieldDefinitions.some(({ key }) => key === questionsField.key);
+  const definition = await serviceDefinition(admin);
+  if (!definition || hasQuestions(definition)) return definition;
+  const {
+    metaobjectDefinitionUpdate: { userErrors },
+  } = await graphql<{
+    metaobjectDefinitionUpdate: { userErrors: UserError[] };
+  }>(
+    admin,
+    `
+      mutation UpdateServiceDefinition(
+        $id: ID!
+        $definition: MetaobjectDefinitionUpdateInput!
+      ) {
+        metaobjectDefinitionUpdate(id: $id, definition: $definition) {
+          userErrors {
+            field
+            message
+            code
+          }
+        }
+      }
+    `,
+    {
+      id: definition.id,
+      definition: { fieldDefinitions: [{ create: questionsField }] },
+    },
+  );
+  // A concurrent request may have added it first.
+  if (userErrors.length && !hasQuestions(await serviceDefinition(admin)))
+    throw new Response(userErrors.map((e) => e.message).join("; "), {
+      status: 422,
+    });
+  return definition;
+}
+
+export async function ensureServiceDefinition(admin: AdminApiContext) {
+  const found = await upgradedServiceDefinition(admin);
+  if (found) return found;
   const { metaobjectDefinitionCreate } = await graphql<{
     metaobjectDefinitionCreate: {
       metaobjectDefinition: Definition | null;
@@ -329,12 +383,13 @@ export async function ensureServiceDefinition(admin: AdminApiContext) {
             type: "single_line_text_field",
             required: true,
           },
+          questionsField,
         ],
       },
     },
   );
   if (metaobjectDefinitionCreate.userErrors.some((e) => e.code === "TAKEN")) {
-    const existing = (await lookup()).metaobjectDefinitionByType;
+    const existing = await upgradedServiceDefinition(admin);
     if (existing) return existing;
   }
   if (

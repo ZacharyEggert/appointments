@@ -73,6 +73,11 @@
   gap: var(--appt-gap);
 }
 
+/* Each question is its own row in the details grid. */
+.appt-widget__questions {
+  display: contents;
+}
+
 .appt-widget__wide {
   grid-column: 1 / -1;
 }

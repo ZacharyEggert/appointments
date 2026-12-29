@@ -14,6 +14,8 @@ Admin (embedded): Google connect (+ reconnect banner), Resource Opening hours, S
 
 Uninstall: revoke Google token, delete shop's Postgres rows, leave GCal events. Shopify deletes app-owned metaobject definitions; entries are retained for a period and reattach on reinstall.
 
-Deferred: paid bookings, approval flow, custom form questions, capacity > 1, branded email. (Reschedule was deferred here; it shipped from the Manage link in #32 and from the admin Bookings list in #33. The admin offers available Slots only: for other times the merchant moves the event in Google Calendar. Multi-Resource UI shipped in #38.)
+Deferred: paid bookings, approval flow, capacity > 1, branded email. (Reschedule was deferred here; it shipped from the Manage link in #32 and from the admin Bookings list in #33. The admin offers available Slots only: for other times the merchant moves the event in Google Calendar. Multi-Resource UI shipped in #38.)
+
+Update (#36): Questions are no longer deferred. Each Service stores up to 5 as JSON in its `questions` field, asked in addition to the fixed form. Older Service definitions gain the field in place when the merchant opens Services.
 
 Implementation detail (#16): limits are 10 attempts per IP and 3 per normalized email per Shop in fixed 15-minute windows. Hashed counters live in the operational `BookingRateLimit` Postgres table, extending ADR-0007's table inventory so limits work across app processes. Short transaction advisory locks serialize counter consumption per Shop, before external API calls. Counters expire logically after 15 minutes and are deleted on the Shop's next check or lifecycle cleanup. A filled `website` honeypot returns a synthetic confirmation without writing a Booking.

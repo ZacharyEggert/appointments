@@ -13,7 +13,12 @@ import {
 
 beforeEach(() => installShop());
 
-async function offering(resourceId: string, name: string, published = true) {
+async function offering(
+  resourceId: string,
+  name: string,
+  published = true,
+  fields: Record<string, string> = {},
+) {
   const response = await changeService(
     routeArgs(
       adminRequest("/app/services", {
@@ -24,6 +29,7 @@ async function offering(resourceId: string, name: string, published = true) {
           name,
           description: `About ${name}`,
           price_note: "$40, paid in store",
+          ...fields,
         }),
       }),
     ),
@@ -148,4 +154,20 @@ test("a Shopify failure is not presented as an empty Service list", async () => 
   await expect(
     loader(routeArgs(proxyRequest("/proxy/services"))),
   ).rejects.toMatchObject({ status: 502 });
+});
+
+test("the storefront gets each Service's own questions in order", async () => {
+  const resource = await resourceForShop();
+  const questions = [
+    { id: "q2", type: "text", label: "Which guitar?", required: true },
+    { id: "q1", type: "text", label: "Your level", required: false },
+  ];
+  await offering(resource.id, "Lesson", true, {
+    questions: JSON.stringify(questions),
+  });
+  await offering(resource.id, "Setup");
+  const response = await loader(routeArgs(proxyRequest("/proxy/services")));
+  const { services } = await response.json();
+  expect(services[0].questions).toEqual(questions);
+  expect(services[1]).not.toHaveProperty("questions");
 });

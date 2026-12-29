@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { availableSlots, type Interval } from "./availability";
 import type { OpeningHours } from "./slot-rules";
 import prisma from "./db.server";
+import type { Answers } from "./questions";
 import type { Service } from "./services.server";
 import {
   APP_MARKER,
@@ -27,6 +28,40 @@ export interface Guest {
 export interface SubjectProduct {
   id: string;
   title: string;
+}
+
+// Google's reported limit on an event description, in characters.
+const MAX_DESCRIPTION = 8192;
+
+function cut(text: string, max: number) {
+  if (text.length <= max) return text;
+  if (max < 1) return "";
+  // Never end on half of a surrogate pair.
+  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/** Shortens notes first, then everything else, so that `footer` always fits. */
+function bookingDescription(
+  service: Service,
+  customer: Guest,
+  answers: Answers,
+  subject?: SubjectProduct,
+  footer = "",
+) {
+  // The Bookings list reads "Service:", "Customer:" and "Product:" at the start
+  // of a line, so each answer is one line starting with a bullet.
+  const asked = answers
+    .map(
+      ({ label, answer }) =>
+        `\n• ${label}${/[?:]$/.test(label) ? "" : ":"} ${answer}`,
+    )
+    .join("");
+  const details = (notes: string) =>
+    `Service: ${service.name}\nCustomer: ${customer.name}\nPhone: ${customer.phone}\nNotes: ${notes}${subject ? `\nProduct: ${subject.title}` : ""}${asked && `\n${asked}`}`;
+  const room = MAX_DESCRIPTION - footer.length;
+  const { notes } = customer;
+  const excess = Math.max(0, details(notes).length - room);
+  return cut(details(cut(notes, notes.length - excess)), room) + footer;
 }
 
 type Transaction = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
@@ -61,11 +96,13 @@ export async function book(
     customerId,
     customerTimeZone,
     subject,
+    answers,
   }: {
     proxyPath: string;
     customerId?: string;
     customerTimeZone?: string;
     subject?: SubjectProduct;
+    answers: Answers;
   },
 ) {
   const resource = await prisma.resource.findFirst({
@@ -99,7 +136,6 @@ export async function book(
         )
           return { status: "slot-taken" } as const;
         const withMeet = service.location === "remote" && service.meetEnabled;
-        const description = `Service: ${service.name}\nCustomer: ${customer.name}\nPhone: ${customer.phone}\nNotes: ${customer.notes}${subject ? `\nProduct: ${subject.title}` : ""}`;
         const event = await writeGoogleEvent(shop, resource.calendarId, {
           ...(withMeet
             ? {
@@ -113,7 +149,7 @@ export async function book(
             : {}),
           summary: `${service.name} – ${customer.name}`,
           transparency: service.blocking ? "opaque" : "transparent",
-          description,
+          description: bookingDescription(service, customer, answers, subject),
           start: {
             dateTime: slotStart.toISOString(),
             timeZone: resource.timeZone,
@@ -150,7 +186,13 @@ export async function book(
             shop,
             resource.calendarId,
             {
-              description: `${description}\n\nManage Booking: ${manageLink(shop, resource.calendarId, event.id, proxyPath)}`,
+              description: bookingDescription(
+                service,
+                customer,
+                answers,
+                subject,
+                `\n\nManage Booking: ${manageLink(shop, resource.calendarId, event.id, proxyPath)}`,
+              ),
               attendees: [
                 {
                   email: normalizeEmail(customer.email),

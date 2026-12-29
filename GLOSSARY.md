@@ -17,3 +17,4 @@
 - **Location** — per-Service: `in-person` (times shown in shop tz) or `remote` (customer tz; Google Meet link auto-added, toggle default on).
 - **Service page** — `/pages/services/<handle>` from the renderable Service metaobject. Needs a one-time theme template + booking block set up by the merchant.
 - **Price note** — optional plain text on a Service ("$40, paid in store"). Display only.
+- **Question** — short text a merchant asks on one Service (up to 5, ordered, optional or required). Asked when that Service is chosen; answers go in the event description only.

@@ -13,6 +13,7 @@
     const status = root.querySelector("[data-appt-status]");
     const slots = root.querySelector("[data-appt-slots]");
     const form = root.querySelector("[data-appt-booking]");
+    const questions = root.querySelector("[data-appt-questions]");
     const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
     // Keep requests on the storefront origin.
@@ -45,6 +46,31 @@
       if (body && response.status === 409) return { status: "slot-taken" };
       if (!response.ok) throw new Error("Booking unavailable");
       return response.json();
+    }
+
+    // Runs only when the Service changes, so a new date keeps typed answers.
+    function askQuestions() {
+      const service = services.find(
+        (item) => item.handle === serviceInput.value,
+      );
+      questions.replaceChildren(
+        ...(service?.questions || []).map(({ id, label, required }) => {
+          const row = document.createElement("div");
+          row.className = "appt-widget__wide";
+          const caption = document.createElement("label");
+          const input = document.createElement("input");
+          // The Service input's ID is unique per block.
+          input.id = caption.htmlFor = `${serviceInput.id}-${id}`;
+          caption.textContent = label + (required ? "" : " (optional)");
+          input.dataset.question = id;
+          input.maxLength = 255;
+          input.required = required;
+          // The server rejects blank required answers.
+          if (required) input.pattern = ".*\\S.*";
+          row.append(caption, input);
+          return row;
+        }),
+      );
     }
 
     async function loadSlots() {
@@ -161,6 +187,12 @@
         event.preventDefault();
         if (bookingPending || !selectedSlot || !form.reportValidity()) return;
         const details = Object.fromEntries(new FormData(form));
+        const answers = Object.fromEntries(
+          [...questions.querySelectorAll("input")].map((input) => [
+            input.dataset.question,
+            input.value,
+          ]),
+        );
         bookingPending = true;
         serviceInput.disabled = dateInput.disabled = true;
         form.querySelector("fieldset").disabled = true;
@@ -173,6 +205,7 @@
             slotStart: selectedSlot.start,
             timezone: browserZone,
             ...details,
+            answers,
             ...(root.dataset.productId
               ? {
                   subjectProduct: {
@@ -224,6 +257,9 @@
     zone.textContent = "";
     description.hidden = price.hidden = true;
     status.textContent = "Loading Services…";
+    serviceInput.addEventListener("change", askQuestions, {
+      signal: lifecycle.signal,
+    });
     serviceInput.addEventListener("change", loadSlots, {
       signal: lifecycle.signal,
     });
@@ -241,6 +277,7 @@
           serviceInput.value = services[0].handle;
           serviceInput.disabled = true;
         }
+        askQuestions();
         if (serviceInput.value) return loadSlots();
         status.textContent = services.length
           ? "Choose a Service and a date to see available times."
