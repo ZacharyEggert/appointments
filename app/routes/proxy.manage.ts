@@ -5,21 +5,12 @@ import {
   reschedule,
   rescheduleSlotsOn,
 } from "../booking.server";
-import {
-  getGoogleEvent,
-  isOwnEvent,
-  type GoogleEvent,
-} from "../google-calendar.server";
-import { escapeHtml } from "../html.server";
+import { getGoogleEvent, isOwnEvent } from "../google-calendar.server";
+import { cancelledPage, managePage } from "../manage-page.server";
 import { DEFAULT_PROXY_PATH, verifyManageToken } from "../manage-link.server";
 import { bookedService } from "../services.server";
 import { invalid, shopSlotRules } from "../settings.server";
-import {
-  displayTime,
-  isLocalDate,
-  localDate,
-  timestamp,
-} from "../timestamp.server";
+import { isLocalDate, localDate, timestamp } from "../timestamp.server";
 
 const noStore = { headers: { "Cache-Control": "no-store" } };
 
@@ -28,14 +19,6 @@ function unavailable(): never {
     status: 503,
   });
 }
-
-function readableTime(time: GoogleEvent["start"], timeZone: string) {
-  if (!time.dateTime) return time.date ?? "";
-  return displayTime(new Date(time.dateTime), timeZone);
-}
-
-const cancelledPage =
-  "<h1>Booking cancelled</h1><p>To make a new Booking, return to the Service.</p>";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   return manage(request);
@@ -106,53 +89,27 @@ async function manage(request: Request, operation?: "cancel" | "reschedule") {
   }
   if (date && !isLocalDate(date)) invalid("Choose a valid date");
 
-  const prefix = query.get("path_prefix") ?? DEFAULT_PROXY_PATH;
-  const manageUrl = `${escapeHtml(prefix)}/manage`;
-  let rescheduleForms = "";
-  if (service && event.start.dateTime) {
-    let times = "";
-    if (date) {
-      const slots = await rescheduleSlotsOn(
-        shop,
-        service,
-        calendarId,
-        event,
-        date,
-        timeZone,
-      ).catch(unavailable);
-      times = slots.length
-        ? `<form method="post" action="${manageUrl}?token=${escapeHtml(token!)}&#38;intent=reschedule">
-      <fieldset>
-        <legend>Available times</legend>
-        ${slots
-          .map(
-            (slot) =>
-              `<label><input type="radio" name="slotStart" value="${slot.start}" required> ${escapeHtml(readableTime({ dateTime: slot.start }, timeZone))}</label><br>`,
-          )
-          .join("\n        ")}
-      </fieldset>
-      <button type="submit">Move Booking</button>
-    </form>`
-        : "<p>No available times on this date. Try another date.</p>";
-    }
-    rescheduleForms = `<h2>Reschedule</h2>
-    <form method="get" action="${manageUrl}">
-      <input type="hidden" name="token" value="${escapeHtml(token!)}">
-      <label>Date <input type="date" name="date" value="${date ?? ""}" min="${localDate(Date.now(), timeZone)}" required></label>
-      <button type="submit">Show times</button>
-    </form>
-    ${times}`;
-  }
+  const canReschedule = service && event.start.dateTime;
+  const slots =
+    canReschedule && date
+      ? await rescheduleSlotsOn(
+          shop,
+          service,
+          calendarId,
+          event,
+          date,
+          timeZone,
+        ).catch(unavailable)
+      : [];
   return liquid(
-    `<h1>Manage Booking</h1>
-    ${message && `<p role="status">${message}</p>`}
-    <h2>${escapeHtml(event.summary ?? "Booking")}</h2>
-    <p>Starts: ${escapeHtml(readableTime(event.start, timeZone))}</p>
-    <p>Ends: ${escapeHtml(readableTime(event.end, timeZone))}</p>
-    ${rescheduleForms}
-    <form method="post" action="${manageUrl}?token=${escapeHtml(token!)}">
-      <button type="submit">Cancel Booking</button>
-    </form>`,
+    managePage({
+      path: `${query.get("path_prefix") ?? DEFAULT_PROXY_PATH}/manage`,
+      token: token!,
+      event,
+      timeZone,
+      message,
+      choice: canReschedule ? { date, slots } : undefined,
+    }),
     noStore,
   );
 }

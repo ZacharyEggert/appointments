@@ -109,13 +109,15 @@ test("a customer picks a date and Slot from server-rendered forms and the same e
   const page = await view(token, "2026-11-16");
   expect(page).not.toContain("<script");
   expect(offered(page)).toContain("2026-11-16T18:00:00.000Z");
-  expect(page).toContain("10:00 AM PST");
+  expect(page).toContain("Monday, November 16, 2026 · PST");
+  expect(page).toContain("<span>10:00 AM</span>");
   expect(page).toMatch(
     /<form method="post" action="\/apps\/appointments\/manage\/\?token=[^"]+intent=reschedule">/,
   );
 
   const moved = await move(token, "2026-11-16T18:00:00.000Z");
-  expect(moved).toContain("Monday, November 16, 2026 at 10:00 AM PST");
+  expect(moved).toContain("Monday, November 16, 2026");
+  expect(moved).toContain("10:00 – 10:30 AM PST");
   expect(fakeGoogle.events).toEqual([
     {
       ...before,
@@ -126,7 +128,7 @@ test("a customer picks a date and Slot from server-rendered forms and the same e
   expect(emails()).toEqual([
     expect.objectContaining({ method: "PATCH", sendUpdates: "all" }),
   ]);
-  expect(await view(token)).toContain("November 16, 2026 at 10:00 AM PST");
+  expect(await view(token)).toContain("Monday, November 16, 2026");
 });
 
 test("the Booking's own time doesn't block a move that overlaps it", async () => {
@@ -300,7 +302,7 @@ test.each(["unpublish", "delete"])(
     );
     const page = await view(token, "2026-11-16");
     expect(page).toContain("Cancel Booking");
-    expect(page).toContain("9:00 AM PST");
+    expect(page).toContain("9:00 – 9:30 AM PST");
     expect(page).not.toContain("Reschedule");
     expect(offered(page)).toEqual([]);
     await expect(submit(token, "2026-11-16T18:00:00Z")).rejects.toMatchObject({
@@ -388,14 +390,11 @@ test("invalid and foreign Manage links can't reschedule", async () => {
   const { token } = await makeBooking((await service()).handle);
   await installShop("other.myshopify.com");
   const slot = "2026-11-16T18:00:00Z";
-  for (const attempt of [
-    submit(
-      token.replace(/.$/, (c) => (c === "0" ? "1" : "0")),
-      slot,
-    ),
+  const tampered = token.replace(/.$/, (c) => (c === "0" ? "1" : "0"));
+  await expect(submit(tampered, slot)).rejects.toMatchObject({ status: 403 });
+  await expect(
     submit(token, slot, "other.myshopify.com"),
-  ])
-    await expect(attempt).rejects.toMatchObject({ status: 403 });
+  ).rejects.toMatchObject({ status: 403 });
   expect(fakeGoogle.writes).toEqual([]);
 });
 
@@ -414,17 +413,17 @@ test("a new remote Booking stores the customer's timezone, shows it, and keeps i
     timezone: "Asia/Tokyo",
   });
   expect(event.extendedProperties?.private.customerTimeZone).toBe("Asia/Tokyo");
-  expect(await view(token)).toContain(
-    "Tuesday, November 10, 2026 at 2:00 AM GMT+9",
-  );
+  const before = await view(token);
+  expect(before).toContain("Tuesday, November 10, 2026");
+  expect(before).toContain("2:00 – 2:30 AM GMT+9");
   // Monday 10:00 in the Shop is Tuesday in Tokyo.
   expect(offered(await view(token, "2026-11-16"))).toEqual([]);
   expect(offered(await view(token, "2026-11-17"))).toContain(
     "2026-11-16T18:00:00.000Z",
   );
-  expect(await move(token, "2026-11-16T18:00:00Z")).toContain(
-    "Tuesday, November 17, 2026 at 3:00 AM GMT+9",
-  );
+  const moved = await move(token, "2026-11-16T18:00:00Z");
+  expect(moved).toContain("Tuesday, November 17, 2026");
+  expect(moved).toContain("3:00 – 3:30 AM GMT+9");
   expect(event.hangoutLink).toBe("https://meet.google.com/abc-defg-hij");
 });
 
@@ -439,5 +438,5 @@ test.each([
   expect(event.extendedProperties?.private).not.toHaveProperty(
     "customerTimeZone",
   );
-  expect(await view(token)).toContain("November 9, 2026 at 9:00 AM PST");
+  expect(await view(token)).toContain("9:00 – 9:30 AM PST");
 });
