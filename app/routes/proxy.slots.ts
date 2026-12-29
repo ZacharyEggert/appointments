@@ -1,4 +1,4 @@
-import { timestamp } from "../timestamp.server";
+import { isIanaTimeZone, timestamp } from "../timestamp.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
@@ -23,14 +23,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (from >= to || to.getTime() - from.getTime() > 31 * 86_400_000)
     invalid("Availability ranges must be positive and at most 31 days");
   const requestedTimeZone = query.get("timezone");
-  if (requestedTimeZone !== null) {
-    try {
-      if (/^[+-]/.test(requestedTimeZone)) invalid("Provide an IANA timezone");
-      new Intl.DateTimeFormat("en-US", { timeZone: requestedTimeZone });
-    } catch {
-      invalid("Provide an IANA timezone");
-    }
-  }
+  if (requestedTimeZone !== null && !isIanaTimeZone(requestedTimeZone))
+    invalid("Provide an IANA timezone");
   const { service, shopTimeZone } = await storefrontService(
     admin,
     handle,

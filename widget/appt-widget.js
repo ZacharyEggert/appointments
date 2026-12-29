@@ -171,6 +171,7 @@
           const result = await get("book", {}, lifecycle.signal, {
             service: serviceInput.value,
             slotStart: selectedSlot.start,
+            timezone: browserZone,
             ...details,
             ...(root.dataset.productId
               ? {
