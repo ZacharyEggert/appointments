@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from "vitest";
 import { loader } from "../../app/routes/app._index";
 import { action as changeService } from "../../app/routes/app.services";
+import { fakeShopify } from "../fakes/shopify";
 import {
   adminRequest,
   installShop,
@@ -15,6 +16,28 @@ test("an installed Shop sees its setup through authenticated Admin GraphQL", asy
   expect(await response.json()).toMatchObject({
     shop: { name: "Test guitar shop", ianaTimezone: "America/Los_Angeles" },
   });
+});
+
+test("setup previews Service pages at the fallback address when that is in use", async () => {
+  fakeShopify.takenUrlHandles.add("services");
+  const resource = await resourceForShop();
+  await changeService(
+    routeArgs(
+      adminRequest("/app/services", {
+        method: "POST",
+        body: new URLSearchParams({
+          intent: "create",
+          resource_id: resource.id,
+          name: "Lesson",
+        }),
+      }),
+    ),
+  );
+  const response = await loader(routeArgs(adminRequest("/app")));
+  const { templateSetupUrl } = await response.json();
+  expect(new URL(templateSetupUrl).searchParams.get("previewPath")).toBe(
+    "/pages/appointment-services/service-1",
+  );
 });
 
 test("setup deep-links the theme editor to the Service page template with the booking block", async () => {

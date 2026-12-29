@@ -575,3 +575,19 @@ test("a failed definition upgrade is reported, then retried on the next load", a
   await services();
   expect(definition.fieldDefinitions.at(-1)?.key).toBe("questions");
 });
+
+test("Services use the fallback address when the Shop's 'services' address is taken", async () => {
+  fakeShopify.takenUrlHandles.add("services");
+  await services();
+  const { capabilities } = fakeShopify.definitions.get(SHOP)!;
+  expect(capabilities.onlineStore.data.urlHandle).toBe("appointment-services");
+});
+
+test("both Service page addresses being taken is reported", async () => {
+  fakeShopify.takenUrlHandles.add("services").add("appointment-services");
+  const error = await services().catch((response: Response) => response);
+  expect(error).toMatchObject({ status: 422 });
+  expect(await error.text()).toBe(
+    'The URL handle "appointment-services" is already taken.',
+  );
+});

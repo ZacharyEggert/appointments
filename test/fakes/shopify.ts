@@ -5,7 +5,9 @@ interface Definition {
   type: string;
   displayNameKey: string;
   access: { admin: string; storefront: string };
-  capabilities: Record<string, unknown>;
+  capabilities: Record<string, unknown> & {
+    onlineStore: { data: { urlHandle: string } };
+  };
   fieldDefinitions: { key: string; type: string; required?: boolean }[];
 }
 interface FakeMetaobject {
@@ -20,6 +22,7 @@ export const fakeShopify = {
   definitions: new Map<string, Definition>(),
   definitionCreates: 0,
   definitionUpdates: 0,
+  takenUrlHandles: new Set<string>(),
   services: new Map<string, FakeMetaobject[]>(),
   nextId: 1,
   products: new Map<string, string>(), // gid -> title
@@ -29,6 +32,7 @@ export const fakeShopify = {
     this.definitions.clear();
     this.definitionCreates = 0;
     this.definitionUpdates = 0;
+    this.takenUrlHandles.clear();
     this.services.clear();
     this.nextId = 1;
     this.products.clear();
@@ -161,6 +165,24 @@ export const shopifyHandlers = [
               metaobjectDefinitionCreate: {
                 metaobjectDefinition: null,
                 userErrors: [{ code: "TAKEN", message: "Type already exists" }],
+              },
+            },
+          });
+        }
+        const { urlHandle } =
+          variables.definition.capabilities.onlineStore.data;
+        if (fakeShopify.takenUrlHandles.has(urlHandle)) {
+          // Code and message as returned by Shopify.
+          return HttpResponse.json({
+            data: {
+              metaobjectDefinitionCreate: {
+                metaobjectDefinition: null,
+                userErrors: [
+                  {
+                    code: "URL_HANDLE_TAKEN",
+                    message: `The URL handle "${urlHandle}" is already taken.`,
+                  },
+                ],
               },
             },
           });
