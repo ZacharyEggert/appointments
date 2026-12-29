@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { action as sweepRoute } from "../../app/routes/reminders.sweep";
 import { action as saveSettings } from "../../app/routes/app.settings";
 import { action as book } from "../../app/routes/proxy.book";
@@ -439,3 +439,93 @@ test.each([
     ]);
   },
 );
+
+const EVENT = `${EVENTS}/:eventId`;
+/** Changes the Booking after the sweep listed it, before its email is sent. */
+function beforeSending(change: () => void) {
+  server.use(
+    http.get(EVENT, () => {
+      change();
+    }),
+  );
+}
+const silence = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+test.each<[string, (event: Event) => void]>([
+  ["cancelled", (event) => (event.status = "cancelled")],
+  ["deleted", () => (fakeGoogle.events = [])],
+  ["moved", (event) => (event.start = "2026-11-10T03:00:00Z")],
+  [
+    "no longer this app's",
+    (event) => (event.extendedProperties!.private.app = "other"),
+  ],
+  ["without its customer", (event) => (event.attendees = [])],
+])(
+  "a Booking found %s just before sending gets no email and keeps no claim",
+  async (_, change) => {
+    await shopWithReminders();
+    const booking = addBooking();
+    const original = structuredClone(booking);
+    beforeSending(() => change(booking));
+    expect(await (await sweep()).json()).toEqual({ sent: 0, failed: 0 });
+    expect(fakeResend.requests).toEqual([]);
+    server.resetHandlers();
+    fakeGoogle.events = [original];
+    expect(await (await sweep()).json()).toEqual({ sent: 1, failed: 0 });
+  },
+);
+
+test("a reminder uses the Booking's details as they are when it is sent", async () => {
+  await shopWithReminders();
+  const booking = addBooking();
+  beforeSending(() => {
+    booking.description = "Service: Setup<br>Customer: Jane Doe";
+  });
+  await sweep();
+  expect(fakeResend.requests[0].subject).toBe(
+    "Reminder: Setup at Test guitar shop",
+  );
+});
+
+test("a Booking that can't be read again is retried by a later sweep without stopping the others", async () => {
+  silence();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await shopWithReminders();
+  addBooking();
+  addBooking({ id: "booking2", start: "2026-11-10T02:00:00Z" });
+  server.use(
+    http.get(EVENT, ({ params }) =>
+      params.eventId === "booking1"
+        ? new HttpResponse(null, { status: 500 })
+        : undefined,
+    ),
+  );
+  expect(await (await sweep()).json()).toEqual({ sent: 1, failed: 1 });
+  server.resetHandlers();
+  expect(await (await sweep()).json()).toEqual({ sent: 1, failed: 0 });
+});
+
+test.each([
+  ["event list", () => http.get(EVENTS, () => delay("infinite"))],
+  ["event lookup", () => http.get(EVENT, () => delay("infinite"))],
+  [
+    "token refresh",
+    () =>
+      http.post("https://oauth2.googleapis.com/token", () => delay("infinite")),
+  ],
+])("a stalled Google %s can't hold up a sweep", async (what, stalled) => {
+  silence();
+  await shopWithReminders();
+  addBooking();
+  if (what === "token refresh")
+    vi.setSystemTime(new Date("2026-11-09T17:30:00Z"));
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const limits = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => timeout(200));
+  server.use(stalled());
+  expect(await (await sweep()).json()).toEqual({ sent: 0, failed: 1 });
+  expect(limits).toHaveBeenCalledWith(10_000);
+  server.resetHandlers();
+  expect(await (await sweep()).json()).toEqual({ sent: 1, failed: 0 });
+});

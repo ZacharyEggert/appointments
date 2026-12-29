@@ -203,21 +203,17 @@ export async function googleBusy(
   from: Date,
   to: Date,
 ): Promise<Interval[]> {
-  const response = await googleFetch(
-    shop,
-    "https://www.googleapis.com/calendar/v3/freeBusy",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        timeMin: from.toISOString(),
-        timeMax: to.toISOString(),
-        items: [{ id: calendarId }],
-      }),
+  const response = await googleFetch(shop, FREE_BUSY_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
     },
-  );
+    body: JSON.stringify({
+      timeMin: from.toISOString(),
+      timeMax: to.toISOString(),
+      items: [{ id: calendarId }],
+    }),
+  });
   if (!response.ok) throw new Response("Booking unavailable", { status: 503 });
   const result = (await response.json()) as {
     calendars?: Record<string, { busy?: Interval[]; errors?: unknown[] }>;
@@ -398,6 +394,7 @@ async function accessTokenFor(shop: string, refresh = false) {
       refresh_token: decryptToken(connection.refreshToken),
       grant_type: "refresh_token",
     }),
+    signal: AbortSignal.timeout(READ_TIMEOUT),
   });
   if (!response.ok) {
     await logGoogleError("token refresh", shop, response);
@@ -442,16 +439,25 @@ async function logGoogleError(what: string, shop: string, response: Response) {
   });
 }
 
+const READ_TIMEOUT = 10_000;
+const FREE_BUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy";
+
 async function googleFetch(
   shop: string,
   url: string | URL,
   init: RequestInit = {},
 ) {
   let credentials = await accessTokenFor(shop);
+  // Event writes get no timeout: whether a timed-out write happened is unknown.
+  const isRead = !init.method || url === FREE_BUSY_URL;
   const send = () => {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${credentials.token}`);
-    return fetch(url, { ...init, headers });
+    return fetch(url, {
+      ...init,
+      headers,
+      ...(isRead && { signal: AbortSignal.timeout(READ_TIMEOUT) }),
+    });
   };
   let response = await send();
   if (response.status === 401) {

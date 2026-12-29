@@ -76,16 +76,13 @@ async function withLockedResource<T>(
   { id, shop, calendarId }: Resource,
   change: (resource: Resource) => Promise<T>,
 ) {
-  return prisma.$transaction(
-    async (tx) => {
-      await lockResource(tx, id);
-      const resource = await tx.resource.findFirst({
-        where: { id, shop, calendarId },
-      });
-      return resource ? change(resource) : ({ status: "unavailable" } as const);
-    },
-    LOCK_WAIT,
-  );
+  return prisma.$transaction(async (tx) => {
+    await lockResource(tx, id);
+    const resource = await tx.resource.findFirst({
+      where: { id, shop, calendarId },
+    });
+    return resource ? change(resource) : ({ status: "unavailable" } as const);
+  }, LOCK_WAIT);
 }
 
 async function blockedByOthers(
@@ -420,11 +417,8 @@ export async function cancelBooking(
     where: { shop, calendarId },
   });
   if (!resource) return cancel();
-  return prisma.$transaction(
-    async (tx) => {
-      await lockResource(tx, resource.id);
-      return cancel();
-    },
-    LOCK_WAIT,
-  );
+  return prisma.$transaction(async (tx) => {
+    await lockResource(tx, resource.id);
+    return cancel();
+  }, LOCK_WAIT);
 }
