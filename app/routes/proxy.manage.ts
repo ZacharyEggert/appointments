@@ -1,10 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import {
-  deleteGoogleEvent,
-  getGoogleEvent,
-  isOwnEvent,
-} from "../google-calendar.server";
+import { cancelBooking } from "../booking.server";
+import { getGoogleEvent, isOwnEvent } from "../google-calendar.server";
 import { verifyManageToken } from "../manage-link.server";
 
 function escape(value: string) {
@@ -28,6 +25,12 @@ export async function action({ request }: ActionFunctionArgs) {
   return manage(request, true);
 }
 
+function unavailable(): never {
+  throw new Response("Booking unavailable. Please try again later.", {
+    status: 503,
+  });
+}
+
 async function manage(request: Request, cancel: boolean) {
   const { session, liquid } = await authenticate.public.appProxy(request);
   if (!session) throw new Response("Booking unavailable", { status: 503 });
@@ -36,29 +39,22 @@ async function manage(request: Request, cancel: boolean) {
   if (query.getAll("token").length !== 1)
     throw new Response("Invalid Manage link", { status: 403 });
   const { calendarId, eventId } = verifyManageToken(token, session.shop);
+  if (cancel) {
+    if (
+      !(await cancelBooking(session.shop, calendarId, eventId).catch(
+        unavailable,
+      ))
+    )
+      throw new Response("Invalid Manage link", { status: 403 });
+    return liquid(cancelledPage, { headers: { "Cache-Control": "no-store" } });
+  }
   const event = await getGoogleEvent(session.shop, calendarId, eventId).catch(
-    () => {
-      throw new Response("Booking unavailable. Please try again later.", {
-        status: 503,
-      });
-    },
+    unavailable,
   );
   if (!event)
     return liquid(cancelledPage, { headers: { "Cache-Control": "no-store" } });
   if (!isOwnEvent(event, session.shop))
     throw new Response("Invalid Manage link", { status: 403 });
-  if (cancel) {
-    await deleteGoogleEvent(session.shop, calendarId, eventId, "all").catch(
-      () => {
-        throw new Response("Booking unavailable. Please try again later.", {
-          status: 503,
-        });
-      },
-    );
-    return liquid(cancelledPage, {
-      headers: { "Cache-Control": "no-store" },
-    });
-  }
   const prefix = query.get("path_prefix") ?? "/apps/appointments";
   return liquid(
     `<h1>Manage Booking</h1>
