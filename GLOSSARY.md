@@ -1,8 +1,8 @@
 # Glossary
 
 - **Shop** — a Shopify store that installed the app. Connects exactly one Google account.
-- **Resource** — a bookable thing (staff member, room, bench). Maps 1:1 to a Google Calendar in the Shop's Google account. v1 ships one Resource per Shop.
-- **Service** — a bookable offering (active = metaobject published) with its own duration; performed on a Resource. Either *blocking* or *non-blocking*.
+- **Resource** — a bookable thing (staff member, room, bench). Maps 1:1 to a Google Calendar in the Shop's Google account. A Shop can have several; a calendar backs at most one Resource per Shop. Merchants choose it, customers don't.
+- **Service** — a bookable offering (active = metaobject published) with its own duration; performed on exactly one Resource, chosen by the merchant. Either *blocking* or *non-blocking*.
 - **Blocking service** — a Booking of it occupies its Resource; no overlapping Bookings allowed.
 - **Non-blocking service** — a Booking of it is written to the calendar but does not consume availability.
 - **Booking** — one customer appointment. Stored as a Google Calendar event (no DB row). See ADR-0001.
