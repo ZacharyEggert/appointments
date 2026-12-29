@@ -158,6 +158,8 @@ The bearer token is HMAC-SHA256 signed with `SHOPIFY_API_SECRET`, with a separat
 
 `POST /proxy/manage?token=...` deletes the event with `sendUpdates=all`, letting Google notify attendees and restoring availability. Race cleanup still uses `sendUpdates=none`. Missing/deleted/cancelled events show the cancelled state; revisiting or repeating cancellation sends no additional notification. Invalid tokens and foreign events return 403; unsigned proxy requests return 400; Google lookup/deletion failures return 503 without a success page.
 
+Merchants cancel from the admin Bookings list through the same `cancelBooking` operation, after a confirmation step (#31). The action identifies a Booking by calendar ID and event ID, accepts only calendars of the Shop's Resources and events with matching app/Shop properties, and is safe to repeat. A 404 counts as already cancelled only if the calendar itself is still reachable.
+
 Verified at the existing route/MSW/Postgres seam with `TEST_DATABASE_URL=postgresql://zachary@localhost:5432/appointments_test_9 pnpm test` and `pnpm typecheck`. No dependencies or migrations added. Manual dev-store checks remain unperformed: follow the invite's Manage link through the live Shopify proxy (including a custom path), check the theme-rendered details/form, cancel, and verify Google's cancellation email and the reopened Slot.
 
 ## Booking abuse protection (#16)
