@@ -1,4 +1,5 @@
 // Minifies the widget into the theme extension. `--check` verifies without writing.
+import { Buffer } from "node:buffer";
 import { readFileSync, writeFileSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
