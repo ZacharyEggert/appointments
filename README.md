@@ -95,11 +95,19 @@ The route uses Shopify's proxy signature/timestamp verifier and the installed Sh
 
 Tests cover these responses at the route seam, extending the existing network fakes. Pure Availability tests cover split shifts, closed days, midnight, touching busy boundaries, DST gaps, and a half-hour DST jump. The fake excludes transparent/cancelled events from free/busy; a live Google smoke check of transparent-event semantics remains unperformed (ADR-0006). No storefront UI is part of #3.
 
+## Booking widget build
+
+Edit the readable source, `widget/appt-widget.js`, never the generated `extensions/booking/assets/appt-widget.js`. `pnpm build:widget` minifies it with the esbuild bundled by Vite. Commit both files.
+
+`pnpm dev` and `pnpm run deploy` (not `pnpm deploy`, a pnpm built-in) build the asset first. After editing the source while `pnpm dev` is running, rerun `pnpm build:widget`; Shopify CLI picks up the changed asset.
+
+The build fails at 10,000 B or more raw, Shopify's app-block JS limit. Every test run first runs `node widget/build.mjs --check`, which fails on a stale or oversized asset. After a merge conflict in the asset, resolve the source and rebuild.
+
 ## Pick-a-Service block (#15)
 
 The `extensions/booking` theme app extension provides **Pick a Service**. After deploying the app extension, add that block to a compatible theme section. It lists all published Services by default. To narrow it, enter exact Service handles separated by commas in **Service handles**; a handle is the last segment of the Service page URL. Draft, deleted, or unmatched handles never make other Services appear. The heading is configurable. If the merchant customizes Shopify's app proxy URL, update **App proxy path** from its default `/apps/appointments`.
 
-The shared vanilla-JS `appt-widget.js` initializes each `<appointments-widget>` independently, including blocks inserted/reloaded in the theme editor. Customers choose a Service, date, and available Slot. Guest Booking submission and outcome states are added by #13 (below). Service descriptions and Price notes render as text. Loading, empty, and unavailable states are announced to assistive technology, and Slot buttons work with the keyboard.
+The shared vanilla-JS widget initializes each `<appointments-widget>` independently, including blocks inserted/reloaded in the theme editor. Customers choose a Service, date, and available Slot. Guest Booking submission and outcome states are added by #13 (below). Service descriptions and Price notes render as text. Loading, empty, and unavailable states are announced to assistive technology, and Slot buttons work with the keyboard.
 
 `GET /proxy/services` uses the same Shopify proxy authentication and offline session as Slots. It returns `{ services: [{ handle, name, description, priceNote }] }`, excludes drafts, follows every Shopify page, and sends `Cache-Control: no-store`. Optional `services=<comma-separated handles>` narrows the published list by exact match; blank means all. Missing installation returns 503, invalid signature returns 400, and Shopify lookup failures return 502. Resource IDs and internal Slot rules are not exposed. **Deviation from ADR-0007's rendering approach:** the list loads via the proxy rather than a Liquid metaobject loop, avoiding the loop's page-size limit and exercising publication/filtering at the agreed HTTP test seam. Metaobjects remain the source of truth.
 
@@ -115,10 +123,10 @@ Local verification (no Shopify login required):
 TEST_DATABASE_URL=postgresql://zachary@localhost:5432/appointments_test_15 pnpm test
 pnpm typecheck
 pnpm shopify theme check --path extensions/booking --config theme-check:theme-app-extension --no-input --fail-level warning
-gzip -c extensions/booking/assets/appt-widget.js | wc -c
+node widget/build.mjs --check
 ```
 
-The single JS asset must stay at most 10 KB compressed. The route tests reuse the existing MSW/real-Postgres harness. Per the confirmed test seams, Liquid/client behavior remains a manual dev-store check: add the block, verify all/narrowed published Services, select a Service/date, compare in-person/remote timezone labels and local dates (including DST), exercise empty/disconnected states, and reload multiple blocks in the theme editor. These manual checks have not been performed. No new dependencies or migrations are required.
+The route tests reuse the existing MSW/real-Postgres harness. Per the confirmed test seams, Liquid/client behavior remains a manual dev-store check: add the block, verify all/narrowed published Services, select a Service/date, compare in-person/remote timezone labels and local dates (including DST), exercise empty/disconnected states, and reload multiple blocks in the theme editor. These manual checks have not been performed. No new dependencies or migrations are required.
 
 ## Google disconnection (#14)
 
